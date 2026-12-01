@@ -200,5 +200,10 @@
             </intent-filter>
         </receiver>
 
+        <activity
+            android:name="com.fongmi.android.tv.chat.ChatActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.activity.HomeActivity" />
+
     </application>
 </manifest>

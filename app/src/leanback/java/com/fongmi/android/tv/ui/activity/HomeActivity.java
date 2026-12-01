@@ -289,6 +289,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         items.add(Func.create(R.string.home_search));
         items.add(Func.create(R.string.home_keep));
         items.add(Func.create(R.string.home_push));
+        items.add(Func.create(R.string.home_chat));
         if (MusicActivity.enabled()) items.add(Func.create(R.string.home_music));
         // 广播 / 多机同步两个入口已撤（2026-11-01 马先生：不想整了）
         // items.add(Func.create(R.string.home_receive));
@@ -414,6 +415,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         else if (item.getResId() == R.string.home_keep) KeepActivity.start(this);
         else if (item.getResId() == R.string.home_push) PushActivity.start(this);
         else if (item.getResId() == R.string.home_search) SearchActivity.start(this);
+        else if (item.getResId() == R.string.home_chat) com.fongmi.android.tv.chat.ChatActivity.start(this);
         else if (item.getResId() == R.string.home_music) MusicActivity.start(this);
         // （home_receive / home_cast 两个菜单项已不进列表，这两个分支自然到不了）
         // else if (item.getResId() == R.string.home_receive) ReceiveActivity.start(this);

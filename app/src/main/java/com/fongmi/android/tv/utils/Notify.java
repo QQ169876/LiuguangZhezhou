@@ -16,6 +16,7 @@ import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
 
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.utils.DebugLog;
 import com.fongmi.android.tv.databinding.ViewProgressBinding;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -23,7 +24,9 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 public class Notify {
 
     public static final String DEFAULT = "default";
+    public static final String CHAT = "chat";
     public static final int ID = 9527;
+    public static final int CHAT_ID = 9528;
     private AlertDialog mDialog;
     private Toast mToast;
 
@@ -38,6 +41,25 @@ public class Notify {
     public static void createChannel() {
         NotificationManagerCompat notifyMgr = NotificationManagerCompat.from(App.get());
         notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(DEFAULT, NotificationManagerCompat.IMPORTANCE_LOW).setName("TV").build());
+        notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("交流").build());
+    }
+
+    /** 消息通知：点击进聊天页；content 只放摘要，不放附件 */
+    public static void showChat(String title, String text) {
+        if (!granted()) return;
+        try {
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(App.get(), CHAT_ID,
+                    new android.content.Intent(App.get(), com.fongmi.android.tv.chat.ChatActivity.class),
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
+            androidx.core.app.NotificationCompat.Builder b = new androidx.core.app.NotificationCompat.Builder(App.get(), CHAT)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi);
+            NotificationManagerCompat.from(App.get()).notify(CHAT_ID, b.build());
+        } catch (Throwable ignored) {
+        }
     }
 
     public static String getError(int resId, Throwable e) {

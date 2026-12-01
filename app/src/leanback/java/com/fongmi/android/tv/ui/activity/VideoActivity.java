@@ -376,6 +376,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mBinding.keep.setOnClickListener(view -> onKeep());
         mBinding.video.setOnClickListener(view -> onVideo());
         mBinding.change.setOnClickListener(view -> onChange());
+        mBinding.share.setOnClickListener(view -> onShare());
         mBinding.content.setOnClickListener(view -> onContent());
         mBinding.control.action.cast.setOnClickListener(view -> onBroadcast());
         mBinding.control.action.cast.setOnLongClickListener(view -> {
@@ -1178,6 +1179,16 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mVod.manualSwitchSource();
     }
 
+    private void onShare() {
+        String channel = com.fongmi.android.tv.chat.ChatConfig.channel();
+        if (channel.isEmpty()) {
+            Notify.show("请先在交流中设置频道");
+            return;
+        }
+        com.fongmi.android.tv.chat.ChatManager.get().share(channel, getVodName(), getVodPic());
+        Notify.show("已分享到频道：" + channel);
+    }
+
     private void onRepeat() {
         player().setRepeatOne(!player().isRepeatOne());
         mBinding.control.action.repeat.setSelected(player().isRepeatOne());
@@ -1568,6 +1579,24 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onChatEvent(com.fongmi.android.tv.chat.ChatEvent event) {
+        if (event.getType() != com.fongmi.android.tv.chat.ChatEvent.Type.MESSAGE) return;
+        com.fongmi.android.tv.chat.ChatMessage m = event.getMessage();
+        if (m == null) return;
+        String summary = "";
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(m.getPlain());
+            summary = j.has("title") ? j.optString("title") : j.optString("text", "");
+        } catch (Exception ignored) {
+        }
+        if (com.fongmi.android.tv.chat.ChatConfig.overlayOnPlay()) {
+            com.fongmi.android.tv.chat.ChatOverlay.get().show((m.channel == null ? "" : m.channel + "：") + summary);
+        }
+        if (!com.fongmi.android.tv.chat.ChatConfig.notifyOnPlay()) return;
+        com.fongmi.android.tv.utils.Notify.showChat("交流 · " + m.channel, summary);
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
     public void onRefreshEvent(RefreshEvent event) {
         if (isRedirect()) return;
         if (event.getType() == RefreshEvent.Type.DETAIL) mVod.requestDetail();
@@ -1729,11 +1758,13 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     protected void onStart() {
         super.onStart();
         mClock.stop().start();
+        com.fongmi.android.tv.chat.ChatOverlay.get().attach(this);
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        com.fongmi.android.tv.chat.ChatOverlay.get().detach();
         saveHistory(false);
         if (PlayerSetting.isBackgroundOff()) mClock.stop();
     }

@@ -1,0 +1,164 @@
+package com.fongmi.android.tv.chat;
+
+import android.net.Uri;
+import android.text.TextUtils;
+
+import com.fongmi.android.tv.App;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+
+import org.json.JSONObject;
+
+/** 交流模块统一入口。 */
+public class ChatManager {
+
+    private static final ChatManager INSTANCE = new ChatManager();
+
+    public static ChatManager get() {
+        return INSTANCE;
+    }
+
+    public void init() {
+        ChatClient.get().start();
+        ChatLimits.cleanExpired();
+    }
+
+    public void destroy() {
+        ChatClient.get().stop();
+    }
+
+    /** 发送纯文字 */
+    public void sendText(String channel, String text) {
+        if (TextUtils.isEmpty(channel) || TextUtils.isEmpty(text)) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("text", text.trim());
+            payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
+            payload.put("dev", ChatConfig.deviceId());
+            sendLocal(channel, "text", payload.toString(), null);
+            ChatClient.get().sendMessage(channel, "text", payload.toString(), null);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 自己发的消息服务端不回传，本地先插一条 */
+    private void sendLocal(String channel, String kind, String payload, ChatLimits.FileInfo file) {
+        ChatMessage m = ChatMessage.create();
+        m.id = java.util.UUID.randomUUID().toString().replace("-", "");
+        m.room = ChatCrypto.room(channel);
+        m.channel = channel;
+        m.kind = kind;
+        m.cipher = ChatCrypto.encrypt(channel, payload);
+        m.mine = true;
+        m.read = true;
+        if (file != null) {
+            m.fileId = file.id;
+            m.fileName = file.name;
+            m.fileCat = file.cat;
+            m.fileSize = file.size;
+        }
+        ChatDatabase.get().dao().insert(m);
+        ChatEvent.message(m);
+    }
+
+    /** TV 播放页分享：海报 + 片名 */
+    public void share(String channel, String title, String pic) {
+        if (TextUtils.isEmpty(channel) || TextUtils.isEmpty(title)) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("title", clean(title));
+            payload.put("pic", pic == null ? "" : pic);
+            payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
+            payload.put("dev", ChatConfig.deviceId());
+            sendLocal(channel, "share", payload.toString(), null);
+            ChatClient.get().sendMessage(channel, "share", payload.toString(), null);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 名称清洗：去控制字符、限长 100 */
+    public static String clean(String s) {
+        if (s == null) return "";
+        String r = s.replaceAll("[\\x00-\\x1f\\x7f]", "").trim();
+        return r.length() > 100 ? r.substring(0, 100) : r;
+    }
+
+    /** 发送语音：先加密后上传，再发消息 */
+    public boolean sendVoice(String channel, Uri uri) {
+        return sendFile(channel, uri, "voice", "m4a");
+    }
+
+    /** 发送附件：先加密后上传，再发消息 */
+    public boolean sendFile(String channel, Uri uri, String kind, String forceExt) {
+        if (TextUtils.isEmpty(channel) || uri == null) return false;
+        try {
+            String name = forceExt != null ? "voice." + forceExt : fileName(uri);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            InputStream in = App.get().getContentResolver().openInputStream(uri);
+            if (in == null) return false;
+            int total = 0;
+            int limit = ChatClient.get().limitOf(ChatLimits.categoryOf(name));
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > limit) {
+                    in.close();
+                    return false;
+                }
+                bos.write(buf, 0, n);
+            }
+            in.close();
+            byte[] plain = bos.toByteArray();
+            byte[] head = new byte[Math.min(8, plain.length)];
+            System.arraycopy(plain, 0, head, 0, head.length);
+
+            ChatLimits.FileInfo info = ChatLimits.FileInfo.create(name, plain.length, ChatCrypto.magic(head));
+            byte[] cipherBytes = ChatCrypto.encryptBytes(channel, plain);
+            ChatClient.UploadResult up = ChatClient.get().uploadChecked(channel, info, cipherBytes);
+            if (!up.ok) return false;
+
+            JSONObject payload = new JSONObject();
+            payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
+            payload.put("dev", ChatConfig.deviceId());
+            payload.put("fileId", info.id);
+            payload.put("fileName", info.name);
+            sendLocal(channel, kind, payload.toString(), info);
+            ChatClient.get().sendMessage(channel, kind, payload.toString(), info);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private String fileName(Uri uri) {
+        String name = null;
+        try {
+            android.database.Cursor c = App.get().getContentResolver().query(uri, null, null, null, null);
+            if (c != null) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (c.moveToFirst() && idx >= 0) name = c.getString(idx);
+                c.close();
+            }
+        } catch (Exception ignored) {
+        }
+        if (TextUtils.isEmpty(name)) name = "file-" + System.currentTimeMillis();
+        return ChatManager.clean(name);
+    }
+
+    /** 清理缓存：本地聊天库 + 附件 */
+    public void clearCache() {
+        ChatDatabase.get().dao().clear();
+        File[] files = ChatLimits.dir().listFiles();
+        if (files != null) for (File f : files) if (f.isFile()) f.delete();
+    }
+
+    public int unread() {
+        int n = 0;
+        for (String ch : ChatConfig.channels()) n += ChatDatabase.get().dao().unread(ChatCrypto.room(ch));
+        return n;
+    }
+}

@@ -104,6 +104,7 @@ public class App extends Application implements Application.ActivityLifecycleCal
         AliveBeat.start(); // 存活心跳：进程无声消失时，日志里最后一行就是死亡时刻
         SyncManager.boot();
         MoonSync.boot();
+        com.fongmi.android.tv.chat.ChatManager.get().init(); // 交流模块：连接中继、清理过期附件
         ShortcutConfig.boot(); // 服务器上的快捷码配置：后台拉一次，取到就覆盖内置默认值（不用发版）
         BingeWords.boot();     // 刷剧题材提示词：启动先让本地缓存生效，再后台拉共享文档（拉不到用内置默认）
     }

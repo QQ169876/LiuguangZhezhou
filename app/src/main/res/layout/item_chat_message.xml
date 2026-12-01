@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/chatText"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="6dp"
+    android:layout_marginBottom="6dp"
+    android:background="?android:attr/selectableItemBackground"
+    android:focusable="true"
+    android:padding="10dp"
+    android:textColor="?android:attr/textColorPrimary"
+    android:textSize="15sp" />

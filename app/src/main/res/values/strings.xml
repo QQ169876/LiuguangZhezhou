@@ -69,6 +69,7 @@
     <string name="play_video_rotate_reset">Video rotation reset</string>
     <string name="play_config">Config</string>
     <string name="play_change">Change</string>
+    <string name="play_share">Share</string>
     <string name="play_invert">Invert</string>
     <string name="play_across">Across</string>
     <string name="play_reverse">Reverse</string>
@@ -787,6 +788,7 @@
         <item>Select subtitle track</item>
     </string-array>
 
+    <string name="setting_chat">Chat settings</string>
     <string name="setting_clear">Clear data</string>
     <string name="clear_title">What do you want to clear?</string>
     <string name="clear_option_history">Clear watch history &amp; favorites</string>

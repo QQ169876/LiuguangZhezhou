@@ -41,6 +41,7 @@ public class Func implements Diffable<Func> {
         else if (resId == R.string.home_music) this.drawable = R.drawable.ic_home_music;
         else if (resId == R.string.home_receive) this.drawable = R.drawable.ic_home_cast;
         else if (resId == R.string.home_cast) this.drawable = R.drawable.ic_home_sync;
+        else if (resId == R.string.home_chat) this.drawable = R.drawable.ic_detail_share;
         else if (resId == R.string.home_setting) this.drawable = R.drawable.ic_home_setting;
     }
 

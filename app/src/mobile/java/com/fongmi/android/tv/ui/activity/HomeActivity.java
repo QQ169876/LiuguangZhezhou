@@ -170,6 +170,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     private void setNavigation() {
         mBinding.navigation.getMenu().findItem(R.id.vod).setVisible(true);
         mBinding.navigation.getMenu().findItem(R.id.setting).setVisible(true);
+        mBinding.navigation.getMenu().findItem(R.id.chat).setVisible(true);
         mBinding.navigation.getMenu().findItem(R.id.music).setVisible(MusicActivity.enabled());
         mBinding.navigation.getMenu().findItem(R.id.live).setVisible(LiveConfig.hasUrl());
         mBinding.navigation.getMenu().findItem(R.id.receive).setVisible(false);
@@ -257,6 +258,10 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         if (item.getItemId() == R.id.music) return openMusic();
         if (item.getItemId() == R.id.vod) return mManager.change(0);
         if (item.getItemId() == R.id.live) return openLive();
+        if (item.getItemId() == R.id.chat) {
+            com.fongmi.android.tv.chat.ChatActivity.start(this);
+            return true;
+        }
         return false;
     }
 

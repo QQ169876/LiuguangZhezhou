@@ -69,6 +69,7 @@
     <string name="play_video_rotate_reset">画面已回正</string>
     <string name="play_config">配置</string>
     <string name="play_change">换源</string>
+    <string name="play_share">分享</string>
     <string name="play_invert">反转</string>
     <string name="play_across">跨类</string>
     <string name="play_reverse">倒序</string>
@@ -777,6 +778,7 @@
         <item>选择字幕</item>
     </string-array>
 
+    <string name="setting_chat">交流设置</string>
     <string name="setting_clear">清除数据</string>
     <string name="clear_title">要清除哪部分数据？</string>
     <string name="clear_option_history">清除播放历史和收藏数据</string>

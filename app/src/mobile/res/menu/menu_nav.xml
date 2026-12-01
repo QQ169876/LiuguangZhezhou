@@ -31,4 +31,10 @@
         android:title="@string/cast_receive"
         android:visible="false" />
 
+    <item
+        android:id="@+id/chat"
+        android:icon="@drawable/ic_nav_chat"
+        android:title="@string/nav_chat"
+        android:visible="false" />
+
 </menu>
