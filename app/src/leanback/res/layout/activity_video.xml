@@ -17,7 +17,7 @@
         android:focusableInTouchMode="true"
         android:foreground="@drawable/selector_video"
         android:nextFocusLeft="@id/video"
-        android:nextFocusRight="@id/content"
+        android:nextFocusRight="@id/share"
         android:nextFocusUp="@id/video"
         android:nextFocusDown="@id/flag">
 

@@ -5,6 +5,11 @@ import com.github.catvod.utils.Prefers;
 /**
  * 交流功能配置。pepper 与房间号派生用；服务器地址可从设置页修改。
  * 所有键集中在此，避免散落。
+ *
+ * 同步范围：本类除「设备唯一 ID」以外的设置（服务器/昵称/频道/浮层/通知/自动播放语音）
+ * 都存在 Prefers，随局域网推送「系统设置」与 WebDAV 全量 Prefers 一起同步 —— 服务器地址允许更改，
+ * 改一台能同步到别的设备（ChatClient.checkSettings 负责同步落地后重连生效）。
+ * 对话记录在独立 chat.db、附件在 cache/chat 文件，二者从不进 Prefers/Backup，永不参与同步。
  */
 public class ChatConfig {
 
@@ -18,6 +23,7 @@ public class ChatConfig {
     private static final String KEY_DEVICE = "chat_device";
     private static final String KEY_OVERLAY = "chat_overlay_on_play";
     private static final String KEY_NOTIFY = "chat_notify_on_play";
+    private static final String KEY_AUTO_PLAY_VOICE = "chat_auto_play_voice";
 
     public static String pepper() {
         return PEPPER;
@@ -101,6 +107,24 @@ public class ChatConfig {
 
     public static void notifyOnPlay(boolean value) {
         Prefers.put(KEY_NOTIFY, value);
+    }
+
+    /** 自动播放语音：默认关。开时交流页收到别人的新语音自动播放。属交流设置，参与同步。 */
+    public static boolean autoPlayVoice() {
+        return Prefers.getBoolean(KEY_AUTO_PLAY_VOICE, false);
+    }
+
+    public static void autoPlayVoice(boolean value) {
+        Prefers.put(KEY_AUTO_PLAY_VOICE, value);
+    }
+
+    /**
+     * 设备唯一 ID 是「本机身份」，不是设置：每台设备各自生成，绝不参与任何同步。
+     * 同步了会让多台设备共用同一 ID，消息归属 / 昵称 / 服务端按设备计数都会串。
+     * WebDavData.localOnly 与 Push.prefers 据此把它排除。
+     */
+    public static boolean isLocalOnlyKey(String key) {
+        return KEY_DEVICE.equals(key);
     }
 
     public static String wsUrl() {

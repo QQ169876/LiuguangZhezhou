@@ -237,6 +237,9 @@ public class Push {
             // ai_ 系列只走上面的「大模型」专项推送（按条合并）：塞在系统设置里会整块覆盖对面的增删改
             if (key == null || key.startsWith("webdav_") || key.startsWith("moontv_") || key.startsWith("ai_")) continue;
             if (key.equals(HOST)) continue;
+            // 交流设备唯一 ID 是本机身份，不推给别的设备；其余 chat_* 交流设置（含服务器/频道/各开关）
+            // 随「系统设置」一起推。对话记录在独立库、附件是本地文件，从不进这里，不参与同步。
+            if (com.fongmi.android.tv.chat.ChatConfig.isLocalOnlyKey(key)) continue;
             result.put(key, entry.getValue());
         }
         return result;

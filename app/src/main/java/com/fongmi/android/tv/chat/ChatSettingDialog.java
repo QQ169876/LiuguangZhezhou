@@ -37,6 +37,11 @@ public class ChatSettingDialog {
         notify.setChecked(ChatConfig.notifyOnPlay());
         root.addView(notify);
 
+        CheckBox autoVoice = new CheckBox(activity);
+        autoVoice.setText("自动播放语音（收到新语音时自动播放）");
+        autoVoice.setChecked(ChatConfig.autoPlayVoice());
+        root.addView(autoVoice);
+
         new AlertDialog.Builder(activity)
                 .setTitle("交流设置")
                 .setView(root)
@@ -47,6 +52,7 @@ public class ChatSettingDialog {
                     if (!s.isEmpty()) ChatConfig.server(s);
                     ChatConfig.overlayOnPlay(overlay.isChecked());
                     ChatConfig.notifyOnPlay(notify.isChecked());
+                    ChatConfig.autoPlayVoice(autoVoice.isChecked());
                     Toast.makeText(activity, "已保存", Toast.LENGTH_SHORT).show();
                     ChatClient.get().restart();
                 })

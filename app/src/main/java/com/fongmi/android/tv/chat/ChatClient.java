@@ -44,6 +44,8 @@ public class ChatClient {
     private String url;
     private boolean running;
     private int retry;
+    /** 当前连接所依据的交流设置签名（服务器地址 + 已加入频道），用于同步落地后判断是否要重连 */
+    private volatile String settingSig = "";
     private final Runnable reconnect = () -> {
         if (running) connect();
     };
@@ -83,10 +85,29 @@ public class ChatClient {
         start();
     }
 
+    /** 当前应连接的设置签名：服务器地址 + 已加入频道列表 */
+    private static String currentSig() {
+        StringBuilder sb = new StringBuilder(ChatConfig.wsUrl());
+        for (String ch : ChatConfig.channels()) sb.append('|').append(ch);
+        return sb.toString();
+    }
+
+    /**
+     * 交流设置经局域网推送 / WebDAV 同步落地后调用：若服务器地址或频道相对当前连接变了，
+     * 才重连一次；没变则什么都不做（幂等，播放同步每半分钟触发也不会反复断线）。
+     * 频道列表变化也要重连 —— joinRooms 只在 onOpen 时执行。
+     */
+    public void checkSettings() {
+        String now = currentSig();
+        if (!running || now.equals(settingSig)) return;
+        restart();
+    }
+
     private void connect() {
         String target = ChatConfig.wsUrl();
         if (target.isEmpty()) return;
         url = target;
+        settingSig = currentSig();
         Request req = new Request.Builder().url(target).build();
         ws = http.newWebSocket(req, new WebSocketListener() {
             @Override
@@ -234,6 +255,8 @@ public class ChatClient {
         ChatMessage m = toMessage(j, channel);
         ChatDatabase.get().dao().insert(m);
         ChatEvent.message(m);
+        // 自动播放语音：开关打开时，任何页面收到别人的新语音都自动播（含播放页浮层）
+        if (ChatConfig.autoPlayVoice() && "voice".equals(m.kind)) ChatVoicePlayer.get().play(m);
     }
 
     private void onHistory(JSONObject o) {

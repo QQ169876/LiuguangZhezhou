@@ -86,9 +86,50 @@ public class ChatManager {
         return r.length() > 100 ? r.substring(0, 100) : r;
     }
 
-    /** 发送语音：先加密后上传，再发消息 */
+    /** 发送语音（文件选择器旧路径）：先加密后上传，再发消息 */
     public boolean sendVoice(String channel, Uri uri) {
         return sendFile(channel, uri, "voice", "m4a");
+    }
+
+    /**
+     * 按住说话录完直发：从已录制的文件读取字节，加密上传后发语音消息。
+     * fileName 带时长（语音N秒.m4a），接收端列表可显示秒数。
+     */
+    public boolean sendVoiceFile(String channel, File file, int seconds) {
+        if (TextUtils.isEmpty(channel) || file == null || !file.exists()) return false;
+        try {
+            byte[] plain;
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            java.io.FileInputStream in = new java.io.FileInputStream(file);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+            in.close();
+            plain = bos.toByteArray();
+            if (plain.length == 0) return false;
+
+            int limit = ChatClient.get().limitOf("media");
+            if (plain.length > limit) return false;
+
+            byte[] head = new byte[Math.min(8, plain.length)];
+            System.arraycopy(plain, 0, head, 0, head.length);
+            String name = "语音" + Math.max(1, seconds) + "秒.m4a";
+            ChatLimits.FileInfo info = ChatLimits.FileInfo.create(name, plain.length, ChatCrypto.magic(head));
+            byte[] cipherBytes = ChatCrypto.encryptBytes(channel, plain);
+            ChatClient.UploadResult up = ChatClient.get().uploadChecked(channel, info, cipherBytes);
+            if (!up.ok) return false;
+
+            JSONObject payload = new JSONObject();
+            payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
+            payload.put("dev", ChatConfig.deviceId());
+            payload.put("fileId", info.id);
+            payload.put("fileName", info.name);
+            sendLocal(channel, "voice", payload.toString(), info);
+            ChatClient.get().sendMessage(channel, "voice", payload.toString(), info);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 发送附件：先加密后上传，再发消息 */

@@ -1207,6 +1207,9 @@ public class SyncManager {
                 RefreshEvent.home();     // 首页重新拉分类 + 重设标题
                 RefreshEvent.category(); // 分类页原地重读
             }
+            // 交流设置（服务器地址/频道）随全量 Prefers 同步/推送落地后，让聊天连接对齐新设置：
+            // 幂等，仅当地址或频道真的变了才重连，没变什么都不做。
+            com.fongmi.android.tv.chat.ChatClient.get().checkSettings();
             // 同步路径不发 home()/category()/size()：首页分类、节目单、搜索结果都不重拉
             // history() 已让首页重建最近观看，home() 已重拉分类，不必再发 size() 重复请求
         });

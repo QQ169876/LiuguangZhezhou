@@ -82,6 +82,8 @@ public class Backup {
         }
         CookieStore.apply(getCookies());
         SpiderVault.apply(getSpider());
+        // 本地备份恢复也可能带回交流服务器/频道设置：让聊天连接对齐（幂等）
+        com.fongmi.android.tv.chat.ChatClient.get().checkSettings();
     }
 
     public List<Site> getSite() {

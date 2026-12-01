@@ -169,9 +169,13 @@ public class WebDavData {
      * debug_：调试流水账是本机排查用的（debug_up_len 是这台设备流水账传到哪了的标记），别同步到全家设备
      * config_ 系列是本机正在用的源地址（config_0=点播源 config_1=直播源 config_2=壁纸，
      * config_cache_url_0/1 是源内容缓存的 URL 标记）——不传不收不合不落库，每台设备各配各的源。
+     * chat_device：交流的设备唯一 ID，每台设备各自生成，同步了会让多台设备共用同一身份（消息归属/昵称串号），
+     * 因此归到本机独有。其余 chat_* 交流设置（服务器/昵称/频道/浮层/通知/自动播放语音）照常同步。
+     * 交流的对话记录在独立 chat.db、附件在 cache/chat，都不进 Prefers/Backup，天然不参与同步。
      */
     public static boolean localOnly(String key) {
         if (key == null) return true;
+        if (com.fongmi.android.tv.chat.ChatConfig.isLocalOnlyKey(key)) return true;
         return key.startsWith("webdav_") || key.startsWith("moontv_") || key.startsWith("owner_") || key.startsWith("route") || key.startsWith("mpv_blocked") || key.startsWith("hwdec_") || key.startsWith("debug_");
     }
 

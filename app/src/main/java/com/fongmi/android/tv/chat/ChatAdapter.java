@@ -41,7 +41,8 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
 
     public void addTop(List<ChatMessage> list) {
         items.addAll(0, list);
-        notifyDataSetChanged();
+        // 局部刷新：更早的一批插到顶部时保持当前可见位置，不整表重建导致跳动
+        notifyItemRangeInserted(0, list.size());
     }
 
     public List<ChatMessage> items() {
@@ -67,8 +68,12 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             } catch (Exception e) {
                 display = "[分享]";
             }
-        } else if ("file".equals(m.kind) || "voice".equals(m.kind)) {
-            display = (m.mine ? "我" : "") + ("voice".equals(m.kind) ? " [语音] " : " [附件] ") + (m.fileName == null ? "" : m.fileName);
+        } else if ("voice".equals(m.kind)) {
+            String fn = m.fileName == null ? "" : m.fileName;
+            String dur = fn.replaceAll("[^0-9]", "");
+            display = (m.mine ? "我" : "") + " [语音" + (dur.isEmpty() ? "" : " " + dur + "秒") + "] 点击播放";
+        } else if ("file".equals(m.kind)) {
+            display = (m.mine ? "我" : "") + " [附件] " + (m.fileName == null ? "" : m.fileName);
         } else {
             try {
                 org.json.JSONObject j = new org.json.JSONObject(text);
@@ -78,7 +83,11 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             }
         }
         h.text.setText(display);
-        h.text.setAlpha(m.kind.equals("share") || m.kind.equals("file") || m.kind.equals("voice") ? 1f : 1f);
+        h.text.setAlpha(1f);
+        if (com.fongmi.android.tv.utils.Util.isLeanback()) {
+            h.itemView.setBackgroundResource(R.drawable.selector_chat_focus);
+            h.itemView.setFocusable(true);
+        }
         h.itemView.setOnClickListener(v -> {
             if (click == null) return;
             if ("share".equals(m.kind)) click.share(m);
