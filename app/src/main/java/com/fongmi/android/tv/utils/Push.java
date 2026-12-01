@@ -32,7 +32,8 @@ import okhttp3.Response;
 
 /**
  * 局域网推送配置：把本机配置或文件直接 POST 给另一台设备内置的服务（端口 9978-9998）。
- * 支持按需勾选：点播 / 直播 / 系统设置 / WebDAV / 影视站 / 历史 / 收藏，也可以全选。
+ * 支持按需勾选：点播 / 直播 / 系统设置 / 大模型 / WebDAV / 网盘登录态 / 影视站 / 历史 / 收藏 /
+ * 演员关注 / 交流设置，也可以全选。交流设置单列一项、不含昵称（见 ChatConfig.syncPrefersJson）。
  */
 public class Push {
 
@@ -46,9 +47,11 @@ public class Push {
     public static final String KEEP = "keep";
     public static final String STAR = "star";
     public static final String MOON = "moon";
+    public static final String CHAT = "chat";
     public static final String APK = "apk";
     public static final String FILE = "file";
 
+    /** 走 Backup 合并包的项；CHAT 与 AI/WEBDAV/COOKIE/MOON 一样是独立 action，不进这里 */
     private static final List<String> DATA = new ArrayList<>(Arrays.asList(VOD, LIVE, PREF, HISTORY, KEEP, STAR));
     private static final long TIMEOUT = Constant.TIMEOUT_VOD;
     private static final long TIMEOUT_FILE = Constant.TIMEOUT_VOD * 20;
@@ -85,6 +88,7 @@ public class Push {
         items.add(KEEP);
         items.add(STAR);
         items.add(MOON);
+        items.add(CHAT);
         return items;
     }
 
@@ -100,6 +104,7 @@ public class Push {
             case KEEP -> R.string.push_item_keep;
             case STAR -> R.string.push_item_star;
             case MOON -> R.string.push_item_moon;
+            case CHAT -> R.string.push_item_chat;
             case APK -> R.string.push_item_apk;
             default -> R.string.push_item_file;
         };
@@ -134,6 +139,13 @@ public class Push {
         if (keys.contains(MOON)) {
             try {
                 if (moontv(host)) count++;
+            } catch (Throwable e) {
+                error = e;
+            }
+        }
+        if (keys.contains(CHAT)) {
+            try {
+                if (chat(host)) count++;
             } catch (Throwable e) {
                 error = e;
             }
@@ -209,6 +221,17 @@ public class Push {
         return true;
     }
 
+    /**
+     * 交流设置专项推送（马先生 2026-12-02）：在局域网同步清单里单列一个「交流设置」勾选项，
+     * 内容是服务器 / 当前频道 / 频道列表 / 各功能开关，含默认值；昵称、设备 ID、未读计数一律不带
+     * （昵称是每台设备自己的身份，推过去会多台顶同一个名字）。对话记录与附件不在 Prefers 里，天然不带。
+     * 接收端 onChat 逐键落地并让聊天连接对齐新设置。
+     */
+    public static boolean chat(String host) throws Exception {
+        post(host, "chat", new FormBody.Builder().add("data", com.fongmi.android.tv.chat.ChatConfig.syncPrefersJson()).build());
+        return true;
+    }
+
     /** 配置 / 历史 / 收藏 / 系统设置打包成一个 Backup 一次性推送 */
     public static void data(String host, List<String> keys) throws Exception {
         Backup backup = new Backup();
@@ -237,9 +260,10 @@ public class Push {
             // ai_ 系列只走上面的「大模型」专项推送（按条合并）：塞在系统设置里会整块覆盖对面的增删改
             if (key == null || key.startsWith("webdav_") || key.startsWith("moontv_") || key.startsWith("ai_")) continue;
             if (key.equals(HOST)) continue;
-            // 交流设备唯一 ID 是本机身份，不推给别的设备；其余 chat_* 交流设置（含服务器/频道/各开关）
-            // 随「系统设置」一起推。对话记录在独立库、附件是本地文件，从不进这里，不参与同步。
-            if (com.fongmi.android.tv.chat.ChatConfig.isLocalOnlyKey(key)) continue;
+            // 交流设置（chat_*）已拆成独立的「交流设置」勾选项，走 chat(host) 专项 action，
+            // 不再夹带在「系统设置」里 —— 否则勾系统设置就会把昵称一起推过去，且两边重复推。
+            // 对话记录在独立库、附件是本地文件，从不进这里，不参与同步。
+            if (key.startsWith("chat_")) continue;
             result.put(key, entry.getValue());
         }
         return result;

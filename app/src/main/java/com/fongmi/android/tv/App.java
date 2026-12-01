@@ -97,6 +97,7 @@ public class App extends Application implements Application.ActivityLifecycleCal
         SyncStatus.install(this); // 同步状态浮层要跟着页面走，先挂上生命周期
         Updater.prewarm(); // 版本检测提前：先悄悄探一次版本文件，等进首页要检查更新时直接出结果
         Updater.watch();   // 刚开机网络常常还没通，那次预热是白跑的；盯着网络，一通上来就补探一次
+        Updater.scheduleHourly(); // 每到整点后台查版本并静默下载，下次启动点更新直接装
         CrashGuard.install();
         watchMemory(); // 系统内存吃紧/回收时留一条带堆大小的记录，用来分辨是被系统杀还是 native 崩
         PlayWatchdog.check(); // 上次是不是「播着播着就没了」：是的话留一份日志并（MPV 时）自动降级
@@ -146,6 +147,9 @@ public class App extends Application implements Application.ActivityLifecycleCal
         CrashGuard.reassert(); // 加固壳可能在任意时刻抢走默认兜底，见 CrashGuard.reassert 注释
         CrashReporter.tick(this); // 有些崩溃不重启进程，借页面恢复把日志补传出去
         if (activity != activity()) this.activity = activity;
+        // 交流：任何页面都挂上全局新消息浮层；顺手确保 WS 在线（断连时立即重连，不等退避）
+        com.fongmi.android.tv.chat.ChatOverlay.get().attach(activity);
+        com.fongmi.android.tv.chat.ChatClient.get().ensureConnected();
         DebugLog.d("Lifecycle", name(activity) + " onResume");
     }
 

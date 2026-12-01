@@ -221,6 +221,44 @@
 
             </androidx.appcompat.widget.LinearLayoutCompat>
 
+            <!-- 交流设置紧跟播放设置，不用再翻到「清除数据」上面找 -->
+            <androidx.appcompat.widget.LinearLayoutCompat
+                android:id="@+id/chatSetting"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/shape_item"
+                android:orientation="horizontal">
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="@string/setting_chat"
+                    android:textColor="@color/white"
+                    android:textSize="16sp" />
+
+            </androidx.appcompat.widget.LinearLayoutCompat>
+
+            <!-- 设置分享码：分享本机设置 / 导入设置，和交流设置相邻 -->
+            <androidx.appcompat.widget.LinearLayoutCompat
+                android:id="@+id/shareSetting"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/shape_item"
+                android:orientation="horizontal">
+
+                <com.google.android.material.textview.MaterialTextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="@string/setting_share"
+                    android:textColor="@color/white"
+                    android:textSize="16sp" />
+
+            </androidx.appcompat.widget.LinearLayoutCompat>
+
             <androidx.appcompat.widget.LinearLayoutCompat
                 android:id="@+id/display"
                 android:layout_width="match_parent"
@@ -601,24 +639,6 @@
                     android:text="@string/setting_reinstall_hint"
                     android:textColor="#B3FFFFFF"
                     android:textSize="13sp" />
-
-            </androidx.appcompat.widget.LinearLayoutCompat>
-
-            <androidx.appcompat.widget.LinearLayoutCompat
-                android:id="@+id/chatSetting"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/shape_item"
-                android:orientation="horizontal">
-
-                <com.google.android.material.textview.MaterialTextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center"
-                    android:text="@string/setting_chat"
-                    android:textColor="@color/white"
-                    android:textSize="16sp" />
 
             </androidx.appcompat.widget.LinearLayoutCompat>
 

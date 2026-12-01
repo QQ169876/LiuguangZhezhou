@@ -352,6 +352,7 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     @SuppressLint("ClickableViewAccessibility")
     protected void initEvent() {
         mBinding.name.setOnClickListener(view -> onName());
+        mBinding.share.setOnClickListener(view -> onShare());
         mBinding.more.setOnClickListener(view -> onMore());
         mBinding.actor.setOnClickListener(view -> onActor());
         mBinding.content.setOnClickListener(view -> onContent());
@@ -1092,6 +1093,16 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
         mVod.search(name);
     }
 
+    private void onShare() {
+        String channel = com.fongmi.android.tv.chat.ChatConfig.channel();
+        if (channel.isEmpty()) {
+            Notify.show("请先在交流中设置频道");
+            return;
+        }
+        com.fongmi.android.tv.chat.ChatManager.get().share(channel, getVodName(), getVodPic());
+        Notify.show("已分享到频道：" + channel);
+    }
+
     private void onMore() {
         EpisodeGridDialog.create().reverse(mHistory.isRevSort()).episodes(mEpisodeAdapter.getItems()).show(this);
     }
@@ -1740,24 +1751,6 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onChatEvent(com.fongmi.android.tv.chat.ChatEvent event) {
-        if (event.getType() != com.fongmi.android.tv.chat.ChatEvent.Type.MESSAGE) return;
-        com.fongmi.android.tv.chat.ChatMessage m = event.getMessage();
-        if (m == null) return;
-        String summary = "";
-        try {
-            org.json.JSONObject j = new org.json.JSONObject(m.getPlain());
-            summary = j.has("title") ? j.optString("title") : j.optString("text", "");
-        } catch (Exception ignored) {
-        }
-        if (com.fongmi.android.tv.chat.ChatConfig.overlayOnPlay()) {
-            com.fongmi.android.tv.chat.ChatOverlay.get().show((m.channel == null ? "" : m.channel + "：") + summary);
-        }
-        if (!com.fongmi.android.tv.chat.ChatConfig.notifyOnPlay()) return;
-        com.fongmi.android.tv.utils.Notify.showChat("交流 · " + m.channel, summary);
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
     public void onCastEvent(CastEvent event) {
         if (isRedirect()) return;
         ReceiveDialog.create().event(event).show(this);
@@ -2028,7 +2021,6 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     protected void onStart() {
         super.onStart();
         mClock.stop().start();
-        com.fongmi.android.tv.chat.ChatOverlay.get().attach(this);
         setAudioOnly(false);
         setStop(false);
     }
@@ -2036,7 +2028,6 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, C
     @Override
     protected void onStop() {
         super.onStop();
-        com.fongmi.android.tv.chat.ChatOverlay.get().detach();
         saveHistory(false);
         if (PlayerSetting.isBackgroundOff()) mClock.stop();
         if (!isAudioOnly()) setStop(true);

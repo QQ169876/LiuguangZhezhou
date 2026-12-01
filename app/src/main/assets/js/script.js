@@ -85,6 +85,14 @@ function setDanmakuSize(val, label) {
     closeDialog('danmakuSizeDialog');
 }
 
+// 设置分享码：网页只负责把码提交给本机 /action，解密与风险确认都在 APP 页面上做
+function shareCode() {
+    const code = ($('#share_code').val() || '').trim();
+    if (!code) return;
+    doAction('sharecode', { code: code });
+    $('#share_code').val('');
+}
+
 function doAction(action, kv) {
     $.post('/action', { ...kv, do: action });
 }
@@ -297,7 +305,7 @@ let musicDisabled = true;
 function showPanel(id) {
     if (Number.isInteger(id) && id === 9 && musicDisabled) id = 1;
     if (id === 10) loadAi();
-    for (let i = 1; i <= 10; i++) {
+    for (let i = 1; i <= 11; i++) {
         document.getElementById('panel' + i).classList.toggle('active', i === id);
         document.getElementById('tab' + i).classList.toggle('active', i === id);
     }

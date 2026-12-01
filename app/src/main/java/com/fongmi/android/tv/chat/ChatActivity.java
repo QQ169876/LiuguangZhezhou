@@ -4,8 +4,12 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -13,6 +17,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -57,13 +64,48 @@ public class ChatActivity extends AppCompatActivity {
     private long before;
     private boolean loading;
     private Button voiceBtn;
-    private Button switchBtn;
+    private ImageButton switchBtn;
     private Button sendBtn;
     private LinearLayoutManager layoutManager;
     private boolean voiceMode;
+    private boolean imeShown;
     private final ChatRecorder recorder = new ChatRecorder();
     private boolean cancelRecord;
     private float downY;
+
+    // 微信式录音浮层（仅手机端）：按住说话时居中显示，随音量跳动、计时、上滑变红取消
+    private View recordOverlay;
+    private TextView recordTime;
+    private TextView recordTip;
+    private View recordMic;
+    private LinearLayout recordBars;
+    private final Handler recordHandler = new Handler(Looper.getMainLooper());
+    private boolean recordTicking;
+    private final Runnable recordTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!recorder.isRecording() || recordOverlay == null) {
+                recordTicking = false;
+                return;
+            }
+            int sec = recorder.elapsedSec();
+            recordTime.setText(String.format("%02d:%02d", sec / 60, sec % 60));
+            int left = ChatRecorder.maxSec() - sec;
+            if (!cancelRecord && left <= 10) {
+                recordTip.setText("还可录 " + Math.max(0, left) + " 秒");
+                recordTip.setTextColor(Color.parseColor("#FFC7C7"));
+            }
+            // 音量条：7 档，幅值映射到 0..7，随说话跳动
+            int amp = recorder.amplitude();
+            int level = Math.min(7, (int) (Math.sqrt(Math.max(0, amp)) / 12));
+            for (int i = 0; i < recordBars.getChildCount(); i++) {
+                View bar = recordBars.getChildAt(i);
+                bar.setAlpha(i < level ? 1f : 0.25f);
+                bar.setScaleY(i < level ? (0.45f + 0.55f * (i + 1) / 7f) : 0.4f);
+            }
+            recordHandler.postDelayed(this, 80);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -72,13 +114,26 @@ public class ChatActivity extends AppCompatActivity {
         recorder.setListener(() -> runOnUiThread(() -> finishRecord(false)));
         channel = ChatConfig.channel();
         buildUI();
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "进入交流页 频道=" + channel + " TV=" + Util.isLeanback());
         if (!TextUtils.isEmpty(channel)) loadHistory();
         else chooseChannel();
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // 只要打开交流界面就消除首页未读角标：不要求逐条查看，仅作「有新消息」提醒
+        if (ChatConfig.unread() > 0) {
+            ChatConfig.clearUnread();
+            ChatEvent.unread();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         EventBus.getDefault().unregister(this);
+        recordHandler.removeCallbacks(recordTick);
+        recordTicking = false;
         recorder.cancel();
         super.onDestroy();
     }
@@ -93,6 +148,9 @@ public class ChatActivity extends AppCompatActivity {
 
         // 手机端透明状态栏：顶栏「更多/管理」会被状态栏盖住，按系统栏 inset 把整体内容下移
         if (!tv) applyInsets(root, pad);
+
+        // 微信式录音浮层：盖在内容之上，按住说话时居中显示（TV 不需要）
+        if (!tv) buildRecordOverlay();
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -118,6 +176,13 @@ public class ChatActivity extends AppCompatActivity {
         manage.setText("管理");
         manage.setOnClickListener(v -> manageChannels());
         top.addView(manage);
+
+        // 交流窗口内的设置快捷入口：与 APP 整体设置里的「交流设置」指向同一个页面
+        Button setting = new Button(this);
+        setting.setId(View.generateViewId());
+        setting.setText("设置");
+        setting.setOnClickListener(v -> ChatSettingActivity.start(this));
+        top.addView(setting);
         root.addView(top);
 
         list = new RecyclerView(this);
@@ -135,6 +200,11 @@ public class ChatActivity extends AppCompatActivity {
             public void file(ChatMessage m) {
                 onFileClick(m);
             }
+
+            @Override
+            public void setting(ChatMessage m) {
+                onSettingClick(m);
+            }
         });
         list.setAdapter(adapter);
         list.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -147,11 +217,15 @@ public class ChatActivity extends AppCompatActivity {
         if (!tv) bottom.setPadding(0, dp(6), dp(6), dp(6));
 
         if (!tv) {
-            // 仿微信：左侧切换键在「文字输入」与「按住说话」之间切换
-            switchBtn = new Button(this);
+            // 仿微信：左侧一个方形小图标，在「文字输入(显示语音图标)」与「按住说话(显示键盘图标)」之间切换
+            switchBtn = new ImageButton(this);
             switchBtn.setId(View.generateViewId());
-            switchBtn.setText("语音");
-            switchBtn.setMinWidth(dp(52));
+            switchBtn.setImageResource(R.drawable.ic_chat_voice);
+            switchBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            switchBtn.setPadding(dp(6), dp(6), dp(6), dp(6));
+            int sz = dp(40);
+            switchBtn.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
+            switchBtn.setContentDescription("切换到语音");
             switchBtn.setOnClickListener(v -> toggleVoiceMode());
             bottom.addView(switchBtn);
         }
@@ -191,15 +265,24 @@ public class ChatActivity extends AppCompatActivity {
         bottom.addView(sendBtn);
         root.addView(bottom);
 
-        if (tv) setupTvFocus(channelView, more, manage, list, input, attach, sendBtn);
+        if (tv) setupTvFocus(channelView, more, manage, setting, list, input, attach, sendBtn);
     }
 
-    /** 手机端让开透明状态栏/导航栏：顶栏按钮不再被状态栏遮挡 */
+    /**
+     * 手机端 edge-to-edge：顶栏让开状态栏，底栏让开导航栏 + 输入法。
+     * 键盘弹出时把 IME 高度并入 bottom padding，整个LinearLayout被上推，输入框和发送键始终露在键盘上方；
+     * 键盘收起时 bottom 自动回落到导航栏高度。ime() 与 navigationBars() 用 union 取最大，不会双重叠加。
+     */
     private void applyInsets(View root, int pad) {
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             int top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top;
-            int bottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;
+            int bottom = insets.getInsets(WindowInsetsCompat.Type.ime() | WindowInsetsCompat.Type.navigationBars()).bottom;
             v.setPadding(pad, pad + top, pad, pad + bottom);
+            boolean shown = insets.isVisible(WindowInsetsCompat.Type.ime());
+            if (shown != imeShown) {
+                imeShown = shown;
+                com.fongmi.android.tv.utils.DebugLog.d("Chat", "输入法" + (shown ? "弹出" : "收起") + " 底部避让=" + bottom + "px");
+            }
             return insets;
         });
         ViewCompat.requestApplyInsets(root);
@@ -212,12 +295,14 @@ public class ChatActivity extends AppCompatActivity {
         input.setVisibility(voiceMode ? View.GONE : View.VISIBLE);
         voiceBtn.setVisibility(voiceMode ? View.VISIBLE : View.GONE);
         sendBtn.setVisibility(voiceMode ? View.GONE : View.VISIBLE);
-        switchBtn.setText(voiceMode ? "键盘" : "语音");
+        // 语音模式显示「键盘」图标（点它切回文字），文字模式显示「语音」图标
+        switchBtn.setImageResource(voiceMode ? R.drawable.ic_chat_keyboard : R.drawable.ic_chat_voice);
+        switchBtn.setContentDescription(voiceMode ? "切换到键盘" : "切换到语音");
     }
 
     /** TV 遥控器：焦点高亮 + 明确的上下左右焦点链，进入页面默认聚焦消息列表（TV 无语音按钮） */
-    private void setupTvFocus(TextView channel, Button more, Button manage, RecyclerView recycler, EditText edit, Button attach, Button send) {
-        TextView[] items = {channel, more, manage, edit, attach, send};
+    private void setupTvFocus(TextView channel, Button more, Button manage, Button setting, RecyclerView recycler, EditText edit, Button attach, Button send) {
+        TextView[] items = {channel, more, manage, setting, edit, attach, send};
         for (TextView v : items) {
             v.setFocusable(true);
             v.setFocusableInTouchMode(true);
@@ -229,7 +314,9 @@ public class ChatActivity extends AppCompatActivity {
         more.setNextFocusLeftId(channel.getId());
         more.setNextFocusRightId(manage.getId());
         manage.setNextFocusLeftId(more.getId());
-        manage.setNextFocusDownId(recycler.getId());
+        manage.setNextFocusRightId(setting.getId());
+        setting.setNextFocusLeftId(manage.getId());
+        setting.setNextFocusDownId(recycler.getId());
         // 底栏横向（TV 无语音：输入框 → 附件 → 发送）
         edit.setNextFocusRightId(attach.getId());
         attach.setNextFocusLeftId(edit.getId());
@@ -237,7 +324,7 @@ public class ChatActivity extends AppCompatActivity {
         send.setNextFocusLeftId(attach.getId());
         // 消息列表与上下栏互通
         recycler.setFocusable(true);
-        recycler.setNextFocusUpId(manage.getId());
+        recycler.setNextFocusUpId(setting.getId());
         recycler.setNextFocusDownId(edit.getId());
         edit.setNextFocusUpId(recycler.getId());
         attach.setNextFocusUpId(recycler.getId());
@@ -338,7 +425,14 @@ public class ChatActivity extends AppCompatActivity {
                 startRecord();
                 return true;
             case MotionEvent.ACTION_MOVE:
-                if (recorder.isRecording() && downY - event.getY() > dp(60)) cancelRecord = true;
+                if (recorder.isRecording()) {
+                    boolean over = downY - event.getY() > dp(60);
+                    if (over != cancelRecord) {
+                        cancelRecord = over;
+                        updateRecordCancel(over);
+                        com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音浮层：上滑取消=" + over);
+                    }
+                }
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
@@ -351,32 +445,145 @@ public class ChatActivity extends AppCompatActivity {
 
     private void startRecord() {
         if (!hasRecordPermission()) {
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：缺 RECORD_AUDIO 权限，申请中");
             requestRecord();
             return;
         }
         if (recorder.start(this)) {
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：MediaRecorder 启动成功");
             if (voiceBtn != null) voiceBtn.setText("松开发送 · 上滑取消");
+            showRecordOverlay();
         } else {
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：MediaRecorder 启动失败");
             Toast.makeText(this, "无法启动录音", Toast.LENGTH_SHORT).show();
         }
     }
 
     private void finishRecord(boolean cancel) {
         if (!recorder.isRecording()) return;
+        hideRecordOverlay();
         File file = recorder.getOutput();
         int seconds = recorder.stop();
         resetVoiceBtn();
         if (cancel || seconds <= 0) {
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：放弃发送 cancel=" + cancel + " 秒数=" + seconds);
             if (file != null && file.exists()) file.delete();
             if (cancel) Toast.makeText(this, "已取消", Toast.LENGTH_SHORT).show();
             return;
         }
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：结束 秒数=" + seconds + " 文件=" + (file == null ? "null" : file.length() + "B"));
         boolean ok = ChatManager.get().sendVoiceFile(channel, file, seconds);
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送结果 ok=" + ok + " 秒数=" + seconds);
         Toast.makeText(this, ok ? "已发送语音 " + seconds + " 秒" : "发送失败（可能超过限额）", Toast.LENGTH_SHORT).show();
     }
 
     private void resetVoiceBtn() {
         if (voiceBtn != null) voiceBtn.setText("按住说话");
+    }
+
+    /** 微信式录音浮层：居中圆角卡片，麦克风 + 音量条 + 计时 + 上滑取消提示。默认隐藏，不拦截触摸 */
+    private void buildRecordOverlay() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#E62B2B2B"));
+        bg.setCornerRadius(dp(16));
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(30), dp(22), dp(30), dp(20));
+        card.setBackground(bg);
+        card.setMinimumWidth(dp(196));
+        card.setClickable(false);
+        card.setFocusable(false);
+
+        // 红色圆形底 + 白色话筒
+        GradientDrawable micBg = new GradientDrawable();
+        micBg.setShape(GradientDrawable.OVAL);
+        micBg.setColor(Color.parseColor("#F04C4C"));
+        FrameLayout micBox = new FrameLayout(this);
+        micBox.setBackground(micBg);
+        ImageView mic = new ImageView(this);
+        mic.setImageResource(R.drawable.ic_chat_voice);
+        mic.setColorFilter(Color.WHITE);
+        mic.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        FrameLayout.LayoutParams micLp = new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER);
+        micBox.addView(mic, micLp);
+        recordMic = micBox;
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(dp(54), dp(54));
+        boxLp.bottomMargin = dp(14);
+        card.addView(micBox, boxLp);
+
+        // 音量条：7 根竖条，随说话幅值点亮/跳动
+        recordBars = new LinearLayout(this);
+        recordBars.setOrientation(LinearLayout.HORIZONTAL);
+        recordBars.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < 7; i++) {
+            View bar = new View(this);
+            GradientDrawable bd = new GradientDrawable();
+            bd.setColor(Color.WHITE);
+            bd.setCornerRadius(dp(2));
+            bar.setBackground(bd);
+            bar.setAlpha(0.25f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(4), dp(26));
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            recordBars.addView(bar, lp);
+        }
+        LinearLayout.LayoutParams barsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(26));
+        barsLp.bottomMargin = dp(12);
+        card.addView(recordBars, barsLp);
+
+        recordTime = new TextView(this);
+        recordTime.setText("00:00");
+        recordTime.setTextColor(Color.WHITE);
+        recordTime.setTextSize(18);
+        card.addView(recordTime);
+
+        recordTip = new TextView(this);
+        recordTip.setText("松开发送 · 上滑取消");
+        recordTip.setTextColor(Color.parseColor("#D8D8D8"));
+        recordTip.setTextSize(13);
+        LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tipLp.topMargin = dp(8);
+        card.addView(recordTip, tipLp);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        addContentView(card, lp);
+        card.setVisibility(View.GONE);
+        recordOverlay = card;
+    }
+
+    /** 开始录音：显示浮层并启动计时/音量刷新 */
+    private void showRecordOverlay() {
+        if (recordOverlay == null) return;
+        updateRecordCancel(false);
+        recordTime.setText("00:00");
+        recordOverlay.setVisibility(View.VISIBLE);
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音浮层：显示");
+        if (!recordTicking) {
+            recordTicking = true;
+            recordHandler.post(recordTick);
+        }
+    }
+
+    /** 结束录音（发送或取消）：隐藏浮层并停掉刷新 */
+    private void hideRecordOverlay() {
+        recordHandler.removeCallbacks(recordTick);
+        recordTicking = false;
+        if (recordOverlay != null) recordOverlay.setVisibility(View.GONE);
+    }
+
+    /** 上滑到取消区：卡片变红、提示改为「松开取消」；滑回来恢复 */
+    private void updateRecordCancel(boolean cancel) {
+        if (recordOverlay == null) return;
+        GradientDrawable bg = (GradientDrawable) recordOverlay.getBackground();
+        bg.setColor(Color.parseColor(cancel ? "#E6433636" : "#E62B2B2B"));
+        GradientDrawable micBg = (GradientDrawable) recordMic.getBackground();
+        micBg.setColor(Color.parseColor(cancel ? "#9A9A9A" : "#F04C4C"));
+        recordTip.setText(cancel ? "松开取消" : "松开发送 · 上滑取消");
+        recordTip.setTextColor(cancel ? Color.WHITE : Color.parseColor("#D8D8D8"));
     }
 
     private boolean hasRecordPermission() {
@@ -409,7 +616,19 @@ public class ChatActivity extends AppCompatActivity {
         i.setType("*/*");
         i.addCategory(Intent.CATEGORY_OPENABLE);
         if (voice) i.setType("audio/*");
-        startActivityForResult(i, voice ? REQ_FILE + 1 : REQ_FILE);
+        // TV/盒子往往没有文件选择器，直接 startActivityForResult 会抛
+        // ActivityNotFoundException（崩溃日志里 MiTV 上那一批就是它）。先查有没有能处理的 Activity。
+        if (i.resolveActivity(getPackageManager()) == null) {
+            Toast.makeText(this, "当前设备没有可用文件选择器", Toast.LENGTH_SHORT).show();
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "选文件：无 Activity 处理 GET_CONTENT，已提示");
+            return;
+        }
+        try {
+            startActivityForResult(i, voice ? REQ_FILE + 1 : REQ_FILE);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "选文件失败：" + e);
+        }
     }
 
     @Override
@@ -427,6 +646,17 @@ public class ChatActivity extends AppCompatActivity {
             org.json.JSONObject j = new org.json.JSONObject(m.getPlain());
             String title = j.optString("title");
             if (!TextUtils.isEmpty(title)) SearchActivity.start(this, title);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 交流频道里的设置分享卡片：先解密校验，再走风险确认 → 合并/覆盖 → 去重导入 */
+    private void onSettingClick(ChatMessage m) {
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(m.getPlain());
+            String code = j.optString("code");
+            if (TextUtils.isEmpty(code)) return;
+            com.fongmi.android.tv.share.ShareImport.request(this, code);
         } catch (Exception ignored) {
         }
     }
@@ -482,13 +712,21 @@ public class ChatActivity extends AppCompatActivity {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onChat(ChatEvent e) {
         if (e.getType() == ChatEvent.Type.HISTORY) {
-            loading = false;
+            if (!e.isSync()) loading = false;
             List<ChatMessage> items = e.getItems();
             if (items != null && !items.isEmpty()) {
                 // 服务端按 seq 降序（新→旧）返回；交流列表统一转成升序（旧→新），
                 // 最新消息在底部 —— 与微信/QQ 方向一致，配合 setStackFromEnd 贴底。
                 List<ChatMessage> asc = new ArrayList<>(items);
                 Collections.reverse(asc);
+                if (e.isSync()) {
+                    // 连接恢复后的后台补拉：只把没显示过的新消息追加到底部（按 id 去重），
+                    // 不打断用户正在翻的更早历史，也不改动分页游标。
+                    boolean atBottom = layoutManager.findLastCompletelyVisibleItemPosition() >= adapter.getItemCount() - 2;
+                    for (ChatMessage m : asc) adapter.add(m);
+                    if (atBottom) scrollToBottom();
+                    return;
+                }
                 if (before == 0) {
                     adapter.set(asc);
                     scrollToBottom();

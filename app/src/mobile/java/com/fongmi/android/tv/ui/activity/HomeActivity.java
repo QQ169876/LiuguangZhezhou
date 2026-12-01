@@ -37,6 +37,8 @@ import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.ui.activity.ReceiveActivity;
 import com.fongmi.android.tv.cast.CastMenu;
+import com.fongmi.android.tv.chat.ChatConfig;
+import com.fongmi.android.tv.chat.ChatEvent;
 import com.fongmi.android.tv.ui.custom.SplashOverlay;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.FragmentStateManager;
@@ -52,6 +54,7 @@ import com.fongmi.android.tv.utils.PermissionUtil;
 import com.fongmi.android.tv.utils.UrlUtil;
 import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.net.OkHttp;
+import com.google.android.material.badge.BadgeDrawable;
 import com.google.android.material.navigation.NavigationBarView;
 
 import org.greenrobot.eventbus.Subscribe;
@@ -95,6 +98,39 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
     @Override
     protected void initEvent() {
         mBinding.navigation.findViewById(R.id.live).setOnLongClickListener(this::addShortcut);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshChatBadge(); // 从交流页返回时未读已被清零，重绘底栏角标
+    }
+
+    /** 交流未读变化：仅在首页底栏「交流」图标上画红点 / 数字 / 99+ */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onChatEvent(ChatEvent event) {
+        if (event.getType() == ChatEvent.Type.UNREAD) refreshChatBadge();
+    }
+
+    private void refreshChatBadge() {
+        try {
+            int n = ChatConfig.badgeEnabled() ? ChatConfig.unread() : 0;
+            if (n <= 0) {
+                mBinding.navigation.removeBadge(R.id.chat);
+                return;
+            }
+            BadgeDrawable badge = mBinding.navigation.getOrCreateBadge(R.id.chat);
+            badge.setVisible(true);
+            badge.setBackgroundColor(0xFFFF3B30);
+            badge.setBadgeTextColor(0xFFFFFFFF);
+            if (n == 1) {
+                badge.clearNumber(); // 仅 1 条：纯红点
+            } else {
+                badge.setMaxCharacterCount(2); // 超过 99 自动显示 99+
+                badge.setNumber(n);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void checkAction(Intent intent) {
@@ -175,6 +211,7 @@ public class HomeActivity extends BaseActivity implements NavigationBarView.OnIt
         mBinding.navigation.getMenu().findItem(R.id.live).setVisible(LiveConfig.hasUrl());
         mBinding.navigation.getMenu().findItem(R.id.receive).setVisible(false);
         castLongPress();
+        refreshChatBadge();
     }
 
     /**

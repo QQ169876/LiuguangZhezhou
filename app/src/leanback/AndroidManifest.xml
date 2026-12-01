@@ -205,5 +205,15 @@
             android:exported="false"
             android:parentActivityName=".ui.activity.HomeActivity" />
 
+        <activity
+            android:name="com.fongmi.android.tv.chat.ChatSettingActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.activity.HomeActivity" />
+
+        <activity
+            android:name="com.fongmi.android.tv.share.ShareActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.activity.HomeActivity" />
+
     </application>
 </manifest>

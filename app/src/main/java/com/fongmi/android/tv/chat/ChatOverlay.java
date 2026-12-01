@@ -1,15 +1,18 @@
 package com.fongmi.android.tv.chat;
 
 import android.app.Activity;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
-import android.widget.Toast;
+
+import com.fongmi.android.tv.App;
 
 import java.lang.ref.WeakReference;
 
-/** 播放时应用内交流浮层：轻量提示，不抢焦点，点击进聊天页。 */
+/**
+ * 应用内新消息浮层：由 App 在所有页面统一 attach，任何界面收到消息都能立刻看到，
+ * 像微信横幅一样几秒后自动收起；点击直接进交流页。交流页自己会实时追加列表，不打扰。
+ */
 public class ChatOverlay {
 
     private static volatile ChatOverlay instance;
@@ -17,26 +20,34 @@ public class ChatOverlay {
     private TextView view;
     private int count;
 
+    private final Runnable hide = () -> {
+        try {
+            if (view != null) view.setVisibility(View.GONE);
+            count = 0;
+        } catch (Throwable ignored) {
+        }
+    };
+
     public static ChatOverlay get() {
         if (instance == null) instance = new ChatOverlay();
         return instance;
     }
 
-    /** 播放页 onStart 调用 */
+    /** 任意页面 onResume 时调用；切换页面会重建浮层，避免挂在已销毁的窗口上 */
     public void attach(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        if (host != null && host.get() == activity && view != null && view.getParent() != null) return;
+        detach();
         host = new WeakReference<>(activity);
         if (!ChatConfig.overlayOnPlay()) return;
-        if (view != null && view.getParent() != null) return;
         try {
-            Activity a = host.get();
-            if (a == null) return;
-            ViewGroup root = a.findViewById(android.R.id.content);
+            ViewGroup root = activity.findViewById(android.R.id.content);
             if (root == null) return;
-            view = new TextView(a);
+            view = new TextView(activity);
             view.setTextSize(13);
             view.setTextColor(0xFFFFFFFF);
             view.setBackgroundColor(0xCC202020);
-            int p = (int) (8 * a.getResources().getDisplayMetrics().density);
+            int p = (int) (8 * activity.getResources().getDisplayMetrics().density);
             view.setPadding(p, p / 2, p, p / 2);
             ViewGroup.LayoutParams lp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             root.addView(view, lp);
@@ -52,30 +63,36 @@ public class ChatOverlay {
         }
     }
 
-    /** 播放页 onStop 调用 */
     public void detach() {
         try {
             if (view != null && view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
         } catch (Throwable ignored) {
         }
+        App.removeCallbacks(hide);
         view = null;
         count = 0;
         host = null;
     }
 
-    /** 收到消息时调用 */
+    /** 收到消息时调用（可从任意线程）；交流页前台时不弹，5 秒自动收起 */
     public void show(String text) {
-        if (view == null || !ChatConfig.overlayOnPlay()) return;
-        count++;
-        final String msg = "交流 · 新消息 " + count + " 条\n" + (text == null ? "" : text.length() > 40 ? text.substring(0, 40) : text);
-        if (view.getHandler() != null) {
-            view.post(() -> {
-                try {
-                    view.setText(msg);
-                    view.setVisibility(View.VISIBLE);
-                } catch (Throwable ignored) {
+        if (!ChatConfig.overlayOnPlay()) return;
+        final String body = text == null ? "" : text.length() > 40 ? text.substring(0, 40) : text;
+        App.post(() -> {
+            try {
+                Activity top = App.activity();
+                if (top instanceof ChatActivity) return;
+                if (view == null || view.getParent() == null) {
+                    if (top != null) attach(top);
                 }
-            });
-        }
+                if (view == null) return;
+                count++;
+                view.setText("交流 · 新消息 " + count + " 条\n" + body);
+                view.bringToFront();
+                view.setVisibility(View.VISIBLE);
+                App.post(hide, 5000);
+            } catch (Throwable ignored) {
+            }
+        });
     }
 }

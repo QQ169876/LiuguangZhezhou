@@ -169,9 +169,11 @@ public class WebDavData {
      * debug_：调试流水账是本机排查用的（debug_up_len 是这台设备流水账传到哪了的标记），别同步到全家设备
      * config_ 系列是本机正在用的源地址（config_0=点播源 config_1=直播源 config_2=壁纸，
      * config_cache_url_0/1 是源内容缓存的 URL 标记）——不传不收不合不落库，每台设备各配各的源。
-     * chat_device：交流的设备唯一 ID，每台设备各自生成，同步了会让多台设备共用同一身份（消息归属/昵称串号），
-     * 因此归到本机独有。其余 chat_* 交流设置（服务器/昵称/频道/浮层/通知/自动播放语音）照常同步。
-     * 交流的对话记录在独立 chat.db、附件在 cache/chat，都不进 Prefers/Backup，天然不参与同步。
+ * chat_device / chat_nick / chat_unread 由 ChatConfig.isLocalOnlyKey 归到本机独有：
+ * 设备 ID 与昵称是「这台设备是谁」，同步过去会多台设备共用同一身份、顶同一个名字；未读计数是各自提醒状态。
+ * 昵称按马先生 2026-12-02 要求也不参与任何同步，局域网里另有独立的「交流设置」勾选项专门推其余设置。
+ * 其余 chat_* 交流设置（服务器/频道/各功能开关）随 WebDAV 全量 Prefers 照常同步。
+ * 交流的对话记录在独立 chat.db、附件在 cache/chat，都不进 Prefers/Backup，天然不参与同步。
      */
     public static boolean localOnly(String key) {
         if (key == null) return true;

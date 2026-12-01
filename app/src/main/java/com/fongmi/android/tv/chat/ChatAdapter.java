@@ -19,6 +19,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     public interface OnCardClick {
         void share(ChatMessage m);
         void file(ChatMessage m);
+        void setting(ChatMessage m);
     }
 
     private final List<ChatMessage> items = new ArrayList<>();
@@ -35,6 +36,9 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     }
 
     public void add(ChatMessage m) {
+        if (m == null) return;
+        // 重连补拉与实时广播可能带同一条消息，按 id 去重，避免列表里出现两次
+        for (ChatMessage x : items) if (m.id != null && m.id.equals(x.id)) return;
         items.add(m);
         notifyItemInserted(items.size() - 1);
     }
@@ -68,6 +72,13 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             } catch (Exception e) {
                 display = "[分享]";
             }
+        } else if ("setting".equals(m.kind)) {
+            try {
+                org.json.JSONObject j = new org.json.JSONObject(text);
+                display = "[" + j.optString("nick", "") + "] 分享了设置：" + j.optString("title", "") + "（点击导入）";
+            } catch (Exception e) {
+                display = "[设置分享] 点击导入";
+            }
         } else if ("voice".equals(m.kind)) {
             String fn = m.fileName == null ? "" : m.fileName;
             String dur = fn.replaceAll("[^0-9]", "");
@@ -91,6 +102,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         h.itemView.setOnClickListener(v -> {
             if (click == null) return;
             if ("share".equals(m.kind)) click.share(m);
+            else if ("setting".equals(m.kind)) click.setting(m);
             else if ("file".equals(m.kind) || "voice".equals(m.kind)) click.file(m);
         });
     }

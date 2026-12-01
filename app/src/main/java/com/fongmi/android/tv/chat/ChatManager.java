@@ -1,6 +1,10 @@
 package com.fongmi.android.tv.chat;
 
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
+import android.os.Build;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
@@ -23,7 +27,38 @@ public class ChatManager {
 
     public void init() {
         ChatClient.get().start();
-        ChatLimits.cleanExpired();
+        // 清理放后台：7 天前本地附件（含语音）统一删除，TV 盒子存储有限；不占启动主线程
+        new Thread(() -> {
+            try {
+                int n = ChatLimits.cleanExpired();
+                if (n > 0) com.fongmi.android.tv.utils.DebugLog.d("Chat", "清理 7 天前本地附件 " + n + " 个（含语音）");
+            } catch (Throwable ignored) {
+            }
+        }, "chat-clean").start();
+        watchNetwork();
+    }
+
+    /** 开机时网络常常还没通、或盒子切网导致 WS 假死：网络一可用就立即重连并补拉 */
+    private void watchNetwork() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return; // 低版本靠页面 onResume 兜
+        try {
+            ConnectivityManager cm = (ConnectivityManager) App.get().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    com.fongmi.android.tv.utils.DebugLog.d("Chat", "网络可用 → 重连并补拉");
+                    ChatClient.get().ensureConnected();
+                    ChatClient.get().refreshAll();
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    com.fongmi.android.tv.utils.DebugLog.d("Chat", "网络断开");
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     public void destroy() {
@@ -79,6 +114,24 @@ public class ChatManager {
         }
     }
 
+    /**
+     * 设置分享码走交流通道（马先生 2026-12-02）：kind=setting，卡片里带加密分享码，
+     * 对方点一下就弹风险确认 → 合并/覆盖 → 去重导入。码本身已 AES-GCM 加密，服务端只见到密文。
+     */
+    public void sendSettingShare(String channel, String title, String code) {
+        if (TextUtils.isEmpty(channel) || TextUtils.isEmpty(code)) return;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("title", clean(title));
+            payload.put("code", code);
+            payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
+            payload.put("dev", ChatConfig.deviceId());
+            sendLocal(channel, "setting", payload.toString(), null);
+            ChatClient.get().sendMessage(channel, "setting", payload.toString(), null);
+        } catch (Exception ignored) {
+        }
+    }
+
     /** 名称清洗：去控制字符、限长 100 */
     public static String clean(String s) {
         if (s == null) return "";
@@ -109,14 +162,19 @@ public class ChatManager {
             if (plain.length == 0) return false;
 
             int limit = ChatClient.get().limitOf("media");
-            if (plain.length > limit) return false;
+            if (plain.length > limit) {
+                com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音超限额 " + plain.length + ">" + limit);
+                return false;
+            }
 
             byte[] head = new byte[Math.min(8, plain.length)];
             System.arraycopy(plain, 0, head, 0, head.length);
             String name = "语音" + Math.max(1, seconds) + "秒.m4a";
             ChatLimits.FileInfo info = ChatLimits.FileInfo.create(name, plain.length, ChatCrypto.magic(head));
             byte[] cipherBytes = ChatCrypto.encryptBytes(channel, plain);
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音上传 明文=" + plain.length + "B 密文=" + cipherBytes.length + "B cat=" + info.cat + " magic=" + info.magic);
             ChatClient.UploadResult up = ChatClient.get().uploadChecked(channel, info, cipherBytes);
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音上传结果 ok=" + up.ok + " code=" + up.code + " limit=" + up.limit);
             if (!up.ok) return false;
 
             JSONObject payload = new JSONObject();
@@ -128,6 +186,7 @@ public class ChatManager {
             ChatClient.get().sendMessage(channel, "voice", payload.toString(), info);
             return true;
         } catch (Exception e) {
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送异常：" + e);
             return false;
         }
     }
@@ -169,8 +228,10 @@ public class ChatManager {
             payload.put("fileName", info.name);
             sendLocal(channel, kind, payload.toString(), info);
             ChatClient.get().sendMessage(channel, kind, payload.toString(), info);
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "附件发送完成 kind=" + kind + " magic=" + info.magic);
             return true;
         } catch (Exception e) {
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "附件发送异常：" + e);
             return false;
         }
     }

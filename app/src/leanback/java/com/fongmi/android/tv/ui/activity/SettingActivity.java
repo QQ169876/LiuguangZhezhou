@@ -147,7 +147,8 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         mBinding.cast.setOnClickListener(view -> CastMenu.show(this));
         mBinding.version.setOnClickListener(this::onVersion);
         mBinding.reinstall.setOnClickListener(this::onReinstall);
-        mBinding.chatSetting.setOnClickListener(v -> com.fongmi.android.tv.chat.ChatSettingDialog.show(this));
+        mBinding.chatSetting.setOnClickListener(v -> com.fongmi.android.tv.chat.ChatSettingActivity.start(this));
+        mBinding.shareSetting.setOnClickListener(v -> com.fongmi.android.tv.share.ShareActivity.start(this));
         mBinding.clear.setOnClickListener(this::onClear);
         mBinding.vod.setOnLongClickListener(this::onVodEdit);
         mBinding.vodRefresh.setOnClickListener(this::onVodRefresh);

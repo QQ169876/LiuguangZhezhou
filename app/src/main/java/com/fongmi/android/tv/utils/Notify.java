@@ -2,8 +2,13 @@ package com.fongmi.android.tv.utils;
 
 import android.Manifest;
 import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.SoundPool;
+import android.os.Build;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.widget.Toast;
@@ -24,7 +29,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 public class Notify {
 
     public static final String DEFAULT = "default";
-    public static final String CHAT = "chat";
+    /** 换过 id：旧 "chat" 渠道声音创建后不可改，新版提示音由 ChatTone 自己播，渠道必须静音避免双响 */
+    public static final String CHAT = "chat_v2";
     public static final int ID = 9527;
     public static final int CHAT_ID = 9528;
     private AlertDialog mDialog;
@@ -41,10 +47,24 @@ public class Notify {
     public static void createChannel() {
         NotificationManagerCompat notifyMgr = NotificationManagerCompat.from(App.get());
         notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(DEFAULT, NotificationManagerCompat.IMPORTANCE_LOW).setName("TV").build());
-        notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("交流").build());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) App.get().getSystemService(Context.NOTIFICATION_SERVICE);
+            nm.deleteNotificationChannel("chat"); // 清掉旧渠道，避免设置里出现两个「交流」
+            NotificationChannel ch = new NotificationChannel(CHAT, "交流消息",
+                    Util.isMobile() ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT);
+            ch.setSound(null, null);   // 提示音由 ChatTone 控制，渠道静音，避免与系统默认音双响
+            ch.enableVibration(false);
+            nm.createNotificationChannel(ch);
+        } else {
+            notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("交流消息").build());
+        }
     }
 
-    /** 消息通知：点击进聊天页；content 只放摘要，不放附件 */
+    /**
+     * 消息通知（微信式）：同一条通知不断刷新，点击进交流页；手机端渠道为 IMPORTANCE_HIGH 会横幅弹出。
+     * 声音统一交给 ChatTone（交流页前台不响、其余场景才响），所以这里显式静音，避免和渠道默认音双响。
+     * content 只放摘要，不放附件。
+     */
     public static void showChat(String title, String text) {
         if (!granted()) return;
         try {
@@ -55,9 +75,54 @@ public class Notify {
                     .setSmallIcon(R.drawable.ic_notification)
                     .setContentTitle(title)
                     .setContentText(text)
+                    .setCategory(androidx.core.app.NotificationCompat.CATEGORY_MESSAGE)
+                    .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                    .setSound(null)
+                    .setWhen(System.currentTimeMillis())
+                    .setShowWhen(true)
                     .setAutoCancel(true)
                     .setContentIntent(pi);
             NotificationManagerCompat.from(App.get()).notify(CHAT_ID, b.build());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 「光光」提示音：本地电声合成的两声短促上扬电子音（res/raw/chat_guangguang.wav），
+     * 不依赖系统短信/通知提示音（盒子/电视上系统提示音常常是静音或没有）。
+     * 用 SoundPool 自己播，而不是塞进通知渠道：渠道声音创建后不可改，且会和这里双响。
+     * 响不响完全由 ChatClient.notifyGlobal 判断（交流页前台不调用 = 自动静音）。
+     */
+    private static class Tone {
+        static final Tone INSTANCE = new Tone();
+        final SoundPool pool;
+        final int id;
+        volatile boolean loaded;
+
+        Tone() {
+            SoundPool p = null;
+            int sid = 0;
+            try {
+                p = new SoundPool.Builder().setMaxStreams(1)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build())
+                        .build();
+                p.setOnLoadCompleteListener((sp, sampleId, status) -> loaded = status == 0);
+                sid = p.load(App.get(), R.raw.chat_guangguang, 1);
+            } catch (Throwable t) {
+                DebugLog.d("Notify", "提示音初始化失败 " + t);
+            }
+            pool = p;
+            id = sid;
+        }
+    }
+
+    public static void playChatTone() {
+        try {
+            Tone t = Tone.INSTANCE;
+            if (t.pool != null && t.loaded) t.pool.play(t.id, 1f, 1f, 1, 0, 1f);
         } catch (Throwable ignored) {
         }
     }

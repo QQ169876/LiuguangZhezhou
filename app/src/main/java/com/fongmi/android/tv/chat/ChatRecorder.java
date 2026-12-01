@@ -40,6 +40,27 @@ public class ChatRecorder {
         return output;
     }
 
+    /** 当前音量幅值（0..32767），供录音浮层的音量条实时显示；未录音或异常返回 0 */
+    public int amplitude() {
+        if (!recording || recorder == null) return 0;
+        try {
+            return recorder.getMaxAmplitude();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** 已录秒数，供录音浮层计时显示 */
+    public int elapsedSec() {
+        if (!recording) return 0;
+        return (int) ((System.currentTimeMillis() - startAt) / 1000);
+    }
+
+    /** 最大录音秒数，用于最后 10 秒倒计时提示 */
+    public static int maxSec() {
+        return MAX_MS / 1000;
+    }
+
     /** 开始录音，返回是否成功启动 */
     public boolean start(Context context) {
         if (recording) return false;

@@ -15,11 +15,17 @@ public class ChatEvent {
     private ChatMessage message;
     private List<ChatMessage> items;
     private boolean more;
+    private boolean sync;
 
-    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR }
+    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD }
 
     private ChatEvent(Type type) {
         this.type = type;
+    }
+
+    /** 未读计数变化：通知首页刷新交流图标角标，不携带具体内容 */
+    public static void unread() {
+        EventBus.getDefault().post(new ChatEvent(Type.UNREAD));
     }
 
     public static void connected() {
@@ -40,11 +46,13 @@ public class ChatEvent {
         EventBus.getDefault().post(e);
     }
 
-    public static void history(String room, List<ChatMessage> items, boolean more) {
+    /** sync=true 表示这是连接恢复后的后台补拉，不是用户手动翻页 */
+    public static void history(String room, List<ChatMessage> items, boolean more, boolean sync) {
         ChatEvent e = new ChatEvent(Type.HISTORY);
         e.room = room;
         e.items = items;
         e.more = more;
+        e.sync = sync;
         EventBus.getDefault().post(e);
     }
 
@@ -91,5 +99,9 @@ public class ChatEvent {
 
     public boolean hasMore() {
         return more;
+    }
+
+    public boolean isSync() {
+        return sync;
     }
 }

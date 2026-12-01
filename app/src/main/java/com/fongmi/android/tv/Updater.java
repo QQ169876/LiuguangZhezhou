@@ -99,6 +99,8 @@ public class Updater implements Download.Callback, UpdateListener {
     private static volatile boolean watched;
     private static volatile boolean busy;    // 正在检查标记：连点不会叠好几轮
     private static volatile long busyAt;
+    private static volatile boolean hourlyScheduled; // 整点调度只挂一次
+    private static volatile boolean silentBusy;      // 整点静默下载没跑完前，不叠下一轮
 
     private final List<Probe> backup = new ArrayList<>();
 
@@ -146,6 +148,92 @@ public class Updater implements Download.Callback, UpdateListener {
      * 和 GitHub 各条线路一起并发探，谁给的版本新算谁的；只有自建源亲口说"你就是最新"，
      * 才敢长时间不去问。
      */
+    /**
+     * 整点静默更新（马先生 2026-12-02）：APP 运行期间每到整点（1 点、2 点…）查一次版本，
+     * 有新版就在后台把包下到 update.apk。下次启动检查更新时，弹框点「确定」会命中
+     * readyToInstall()，直接交给系统安装器，不用再等漫长下载。
+     *
+     * 只对齐整点、不轮询、不弹框、不提示、绝不自动安装；下载走独立后台线程并复用
+     * createDownload 的断点/大小/zip 头校验，跟用户手动点更新写的是同一个文件、同一份标记。
+     */
+    public static void scheduleHourly() {
+        if (hourlyScheduled) return;
+        hourlyScheduled = true;
+        final long hour = TimeUnit.HOURS.toMillis(1);
+        long delay = hour - (System.currentTimeMillis() % hour);
+        try {
+            Task.scheduler().scheduleAtFixedRate(Updater::silentCheck, delay, hour, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+            hourlyScheduled = false;
+        }
+    }
+
+    private static void silentCheck() {
+        try {
+            if (!Setting.getUpdate()) return;
+            if (silentBusy || busy) return; // 别和用户手动点的那轮检查抢同一个文件
+            silentBusy = true;
+            new Thread(() -> {
+                boolean started = false;
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                    Found found = probeBoth(true, false);
+                    Probe best = pick(found.probes, found.self);
+                    if (best == null || best.code <= BuildConfig.VERSION_CODE) return;
+                    JSONObject object = new JSONObject(best.body);
+                    final String tag = object.optString("tag");
+                    // 这版已下好、或用户明确点过「这一版先不装」：都别偷偷下，省流量也别白占空间
+                    if (tag.isEmpty() || tag.equals(Setting.getUpdateSkip()) || prefetched(tag)) return;
+                    String url = best.apk == null || best.apk.isEmpty()
+                            ? (Gitee.is(best.route) ? Gitee.apk(tag) : create().getApk(tag)) : best.apk;
+                    if (url.isEmpty()) return;
+                    Updater u = create();
+                    u.tag = tag;
+                    u.apk = url;
+                    u.route = best;
+                    u.download = u.createDownload(best.route);
+                    if (u.download == null) return;
+                    started = true;
+                    u.download.start(new Download.Callback() {
+                        @Override
+                        public void progress(int progress) {
+                        }
+
+                        @Override
+                        public void error(String msg) {
+                            silentBusy = false;
+                            DebugLog.d("Update", "整点预下载失败，下个整点再试：" + msg);
+                        }
+
+                        @Override
+                        public void success(File file) {
+                            if (file != null && file.exists()) {
+                                Prefers.put("update_size", file.length());
+                                Prefers.put("update_tag", tag);
+                                Prefers.put("update_prefetched", true);
+                                DebugLog.d("Update", "整点预下载完成 tag=" + tag + " size=" + file.length());
+                            }
+                            silentBusy = false;
+                        }
+                    });
+                } catch (Throwable ignored) {
+                } finally {
+                    if (!started) silentBusy = false;
+                }
+            }, "update-hourly").start();
+        } catch (Throwable ignored) {
+            silentBusy = false; // 调度器不能因为一次异常就永久停摆
+        }
+    }
+
+    /** 这一版的整包已经在后台下好，且确实是个能装的 APK */
+    private static boolean prefetched(String tag) {
+        if (tag == null || !tag.equals(Prefers.getString("update_tag"))) return false;
+        long size = Prefers.getLong("update_size");
+        File file = Path.cache("update.apk");
+        return size > 0 && file.exists() && file.length() >= size && isInstallable(file);
+    }
+
     public static void prewarm() {
         if (!Setting.getUpdate()) return;
         if (warm != null && System.currentTimeMillis() - warmAt < WARM_TTL) return;
@@ -588,8 +676,10 @@ public class Updater implements Download.Callback, UpdateListener {
                 return;
             }
             apk = url;
+            // 整点已把这一版下好：弹框里说明点确定就直接装，不用再等下载
+            final String text = prefetched(tag) ? desc + "\n\n" + App.get().getString(R.string.update_prefetched) : desc;
             // 先弹框：确定有新版本就立刻告诉用户，别让他对着「正在检测更新…」干等
-            App.post(() -> show(activity, name, desc));
+            App.post(() -> show(activity, name, text));
             if (straight(best.route)) {
                 // 自建源和 Gitee 都是直连，就这一条路，不用再挑线路测速。
                 // 但别的源还是要留在备用名单里 —— 万一这一条下载中途挂了，还能自动换下家，

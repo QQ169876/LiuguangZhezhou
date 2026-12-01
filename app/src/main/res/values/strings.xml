@@ -474,6 +474,7 @@
     <string name="push_item_keep">Favorites</string>
     <string name="push_item_star">Followed actors</string>
     <string name="push_item_moon">Site settings</string>
+    <string name="push_item_chat">Chat settings (no nickname)</string>
     <string name="push_item_apk">This APK</string>
     <string name="push_item_file">File</string>
     <string name="push_select_all">Select all / none</string>
@@ -688,6 +689,7 @@
     <string name="update_checking">Still checking, please wait…</string>
     <string name="update_skip">Skipped this version, you\'ll be told when the next one is out</string>
     <string name="update_prepare_fail">Download route not ready yet, tap update again.</string>
+    <string name="update_prefetched">New version already downloaded in the background. Tap OK to install right away.</string>
     <string name="update_install_fail">Can\'t open the installer. Please install it manually.</string>
     <string name="update_install_notify">Update downloaded, tap to install</string>
     <string name="update_install_perm">Allow installs from unknown apps for this app first, then tap update again \(the package is already downloaded\).</string>
@@ -789,6 +791,7 @@
     </string-array>
 
     <string name="setting_chat">Chat settings</string>
+    <string name="setting_share">Share settings code</string>
     <string name="setting_clear">Clear data</string>
     <string name="clear_title">What do you want to clear?</string>
     <string name="clear_option_history">Clear watch history &amp; favorites</string>

@@ -55,16 +55,21 @@ public class ChatLimits {
         return new File(dir(), id + ".bin");
     }
 
-    /** 清理超过 7 天的本地附件 */
+    /**
+     * 清理超过 7 天的本地附件 —— 语音与其它附件一视同仁，不再特殊保留。
+     * 客户端本地缓存统一 7 天过期：TV 盒子 / 电视存储空间有限，到期自动删除省空间；
+     * 7 天内向前听历史语音靠本地缓存，与服务端无关。
+     * 服务端另有独立的 24 小时离线语音 TTL，作用在服务端缓存上，两者对象不同、互不干扰。
+     * 用户手动「清缓存」时 ChatManager.clearCache() 清库 + 清全部附件，是唯一的立即清空入口。
+     */
     public static int cleanExpired() {
         int n = 0;
         long cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000;
         File[] files = dir().listFiles();
         if (files == null) return 0;
         for (File f : files) {
-            if (f.isFile() && f.lastModified() < cutoff) {
-                if (f.delete()) n++;
-            }
+            if (!f.isFile() || f.lastModified() >= cutoff) continue;
+            if (f.delete()) n++;
         }
         return n;
     }

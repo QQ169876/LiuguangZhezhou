@@ -34,6 +34,7 @@ import com.fongmi.android.tv.bean.Cache;
 import com.fongmi.android.tv.bean.Config;
 import com.fongmi.android.tv.bean.Func;
 import com.fongmi.android.tv.cast.CastMenu;
+import com.fongmi.android.tv.chat.ChatEvent;
 import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Site;
@@ -394,6 +395,16 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         }
     }
 
+    /** 交流未读变化 / 从交流页返回：刷新首页「交流」卡片右上角红点 */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onChatEvent(ChatEvent event) {
+        if (event.getType() == ChatEvent.Type.UNREAD) refreshChatBadge();
+    }
+
+    private void refreshChatBadge() {
+        if (mFuncAdapter != null) mFuncAdapter.notifyArrayItemRangeChanged(0, mFuncAdapter.size());
+    }
+
     private Callback getCallback(CastEvent event) {
         return new Callback() {
             @Override
@@ -490,6 +501,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         } catch (Throwable ignored) {
         }
         mClock.start();
+        refreshChatBadge(); // 从交流页返回时未读已被清零，重绑功能卡片把红点抹掉
         // 回到首页兜底重查一遍最近观看：同步/推送改库时页面多半在后台（设置页、对话框底下），
         // 事件万一没接住，这里再补一刀，省得非得重进 App 才见着新数据
         getHistory();

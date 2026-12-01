@@ -15,7 +15,7 @@ public class ChatMessage {
     public String channel;
     public long seq;
     public long ts;
-    public String kind;      // text / share / voice / file
+    public String kind;      // text / share / setting / voice / file
     public String cipher;
     public String fileId;
     public String fileName;

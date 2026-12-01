@@ -52,7 +52,9 @@ public class ScanActivity extends BaseActivity implements BarcodeCallback {
     public void barcodeResult(BarcodeResult result) {
         String text = result.getText();
         if (text == null || text.isEmpty()) return;
-        if (!text.startsWith("http") && !WebDavCode.isWebDav(text) && !AiCode.isAi(text)) return;
+        // 设置分享码（LGSC1. 开头的密文）也走扫码：交给 ShareActivity 弹风险确认后导入
+        if (!text.startsWith("http") && !WebDavCode.isWebDav(text) && !AiCode.isAi(text)
+                && !com.fongmi.android.tv.share.ShareCode.isShareCode(text)) return;
         setResult(RESULT_OK, new Intent().putExtra("address", text));
         finish();
     }

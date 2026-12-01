@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.server.process;
 
+import android.content.Intent;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
@@ -38,6 +39,7 @@ import com.fongmi.android.tv.webdav.SyncManager;
 import com.fongmi.android.tv.webdav.WebDavSetting;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Path;
+import com.github.catvod.utils.Prefers;
 import com.google.gson.reflect.TypeToken;
 
 import java.util.LinkedHashMap;
@@ -80,6 +82,8 @@ public class Action implements Process {
             case "random" -> onRandom();
             case "socks" -> onSocks(params);
             case "merge" -> onMerge(params);
+            case "chat" -> onChat(params);
+            case "sharecode" -> onShareCode(params);
             case "search" -> onSearch(params);
             case "setting" -> onSetting(params);
             case "refresh" -> onRefresh(params);
@@ -410,6 +414,47 @@ public class Action implements Process {
         Task.execute(() -> {
             SyncManager.applyAiPush(data);
             App.post(() -> Notify.show(R.string.push_merged));
+        });
+    }
+
+    /**
+     * 局域网推送过来的「交流设置」（马先生 2026-12-02）：逐键落地服务器 / 当前频道 / 频道列表 / 各开关，
+     * 含默认值完整对齐。昵称、设备 ID、未读计数一律不收（ChatConfig.applySyncPrefers 已挡），
+     * 对面每台设备保留自己的名字。落地后让聊天连接按新服务器 / 频道对齐（幂等，没变不重连）。
+     */
+    private void onChat(Map<String, String> params) {
+        String data = params.get("data");
+        if (TextUtils.isEmpty(data)) return;
+        Task.execute(() -> {
+            com.fongmi.android.tv.chat.ChatConfig.applySyncPrefers(data);
+            App.post(() -> {
+                com.fongmi.android.tv.chat.ChatClient.get().checkSettings();
+                Notify.show(R.string.push_merged);
+            });
+        });
+    }
+
+    /**
+     * 浏览器辅助录入页提交的设置分享码（马先生 2026-12-02）：
+     * 这里只负责把码交给导入端，解密校验、风险确认、合并/覆盖选择全在本机 APP 页面上做，
+     * 网页拿不到也改不了任何设置。
+     */
+    private void onShareCode(Map<String, String> params) {
+        String code = params.get("code");
+        if (TextUtils.isEmpty(code)) return;
+        final String value = code.trim();
+        // 先存一份待导入码：网页提交时 APP 多半在后台，后台启动 Activity 可能被系统拦，
+        // 有了这份兜底，用户回到「设置 → 设置分享码」页面也能继续确认导入。
+        Prefers.put("share_pending_code", value);
+        App.post(() -> {
+            try {
+                Intent intent = new Intent(App.get(), com.fongmi.android.tv.share.ShareActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("share_code", value);
+                App.get().startActivity(intent);
+            } catch (Throwable ignored) {
+                Notify.show("已收到分享码，请回到 APP「设置 → 设置分享码」完成导入");
+            }
         });
     }
 }

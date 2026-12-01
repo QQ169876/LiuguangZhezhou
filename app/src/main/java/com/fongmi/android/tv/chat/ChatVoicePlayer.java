@@ -4,8 +4,10 @@ import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.widget.Toast;
 
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.utils.DebugLog;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -17,11 +19,12 @@ import java.io.FileOutputStream;
  *
  * 两处共用这一份播放逻辑：
  *  ① 交流页点击语音消息手动播放；
- *  ② 「自动播放语音」开关打开时，ChatClient 收到新语音消息自动播放（含播放页浮层场景）。
+ *  ② 自动播放语音：ChatClient 按场景判断，「平时」和「全屏播放时」两个开关分别决定收到新语音时是否自动播。
  *
- * 语音附件是端到端密文：先确保本地密文文件在（没有/过期就走 ChatClient.download 拉取），
- * 再解密成 .m4a 临时文件交给 MediaPlayer。文件 IO 全在后台线程，MediaPlayer 只在主线程操作。
- * 同一时刻只播一条，新播放会顶掉旧的。
+ * 语音附件是端到端密文：本地已缓存就直接用（本地缓存统一 7 天过期，到期由 ChatLimits.cleanExpired 删除，
+ * 播放时不重复做时间判断）；本地没有才走 ChatClient.download 向服务端拉取。
+ * 服务端语音按 TTL 只保留有限时长，过期且本地无缓存时给出提示。
+ * 文件 IO 全在后台线程，MediaPlayer 只在主线程操作。同一时刻只播一条，新播放会顶掉旧的。
  */
 public class ChatVoicePlayer {
 
@@ -36,18 +39,26 @@ public class ChatVoicePlayer {
     private ChatVoicePlayer() {
     }
 
-    /** 播放一条语音消息（可从任意线程调用）。文件缺失/过期会自动下载后再播。 */
+    /** 播放一条语音消息（可从任意线程调用）。本地有缓存就直接播，不再做时间过期判断。 */
     public void play(ChatMessage m) {
         if (m == null || TextUtils.isEmpty(m.fileId) || TextUtils.isEmpty(m.channel)) return;
         final String channel = m.channel;
         final String fileId = m.fileId;
         new Thread(() -> {
             File cipher = ChatLimits.file(fileId);
-            boolean valid = cipher.exists()
-                    && System.currentTimeMillis() - cipher.lastModified() <= 7L * 24 * 60 * 60 * 1000;
-            if (!valid && !ChatClient.get().download(channel, fileId, cipher)) return;
+            // 客户端本地缓存统一 7 天过期，播放时不重复做时间判断：有文件就直接播，
+            // 到期被清理 / 新设备 / 清过缓存才去服务端取（服务端语音另有 24 小时 TTL）。
+            if (!cipher.exists() || cipher.length() == 0) {
+                DebugLog.d("Chat", "语音本地无缓存，尝试下载 fileId=" + fileId);
+                if (!ChatClient.get().download(channel, fileId, cipher)) {
+                    DebugLog.d("Chat", "语音下载失败（服务端可能已按 TTL 清理）fileId=" + fileId);
+                    main.post(() -> Toast.makeText(App.get(), "该语音已超过服务端保留时长，且本地无缓存", Toast.LENGTH_SHORT).show());
+                    return;
+                }
+            }
             String path = decode(channel, fileId, cipher);
             if (path != null) main.post(() -> start(path));
+            else main.post(() -> Toast.makeText(App.get(), "语音解码失败", Toast.LENGTH_SHORT).show());
         }, "chat-voice").start();
     }
 

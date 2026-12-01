@@ -473,6 +473,7 @@
     <string name="push_item_keep">收藏記錄</string>
     <string name="push_item_star">演員關注</string>
     <string name="push_item_moon">影視站設定</string>
+    <string name="push_item_chat">交流設定（不含暱稱）</string>
     <string name="push_item_apk">本機安裝包</string>
     <string name="push_item_file">檔案</string>
     <string name="push_select_all">全選 / 全不選</string>
@@ -685,6 +686,7 @@
     <string name="update_checking">正在檢查中，請稍候…</string>
     <string name="update_skip">已跳過這一版，下次出新版本再提醒你</string>
     <string name="update_prepare_fail">下載線路還沒準備好，請再點一次更新</string>
+    <string name="update_prefetched">新版已在背景下載完成，點「確定」直接安裝，不需等待。</string>
     <string name="update_install_fail">叫不出安裝程式，請手動安裝</string>
     <string name="update_install_notify">更新包已下載完畢，點擊安裝</string>
     <string name="update_install_perm">這台設備還沒開「允許安裝未知應用」，設定頁已打開，開完再點一次更新就能裝上。</string>
@@ -776,6 +778,7 @@
     </string-array>
 
     <string name="setting_chat">交流设置</string>
+    <string name="setting_share">設定分享碼</string>
     <string name="setting_clear">清除資料</string>
     <string name="clear_title">要清除哪部分資料？</string>
     <string name="clear_option_history">清除播放紀錄和收藏資料</string>

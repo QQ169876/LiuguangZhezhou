@@ -127,12 +127,20 @@ public class ChatCrypto {
         }
     }
 
-    /** 附件明文前 8 字节，用于服务端分类校验（内容仍加密） */
+    /** 附件明文头，用于服务端分类校验（内容仍加密） */
     public static String magic(byte[] head) {
         if (head == null) return "";
         int n = Math.min(8, head.length);
         byte[] b = new byte[n];
         System.arraycopy(head, 0, b, 0, n);
+        // ISO BMFF（mp4/m4a/mov/3gp）：前 4 字节是 box size，"ftyp" 落在偏移 4，不在开头。
+        // 老服务端按「开头前缀」匹配魔数，会把自家录的 .m4a 语音误判为 MAGIC_MISMATCH；
+        // 这里把声明窗口对齐到 ftyp 起点（仍是文件真实字节），新旧服务端都能通过。
+        if (n >= 8 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') {
+            byte[] aligned = new byte[n - 4];
+            System.arraycopy(b, 4, aligned, 0, n - 4);
+            b = aligned;
+        }
         StringBuilder sb = new StringBuilder();
         final char[] digits = "0123456789abcdef".toCharArray();
         for (byte x : b) {

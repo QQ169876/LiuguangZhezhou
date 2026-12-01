@@ -156,7 +156,8 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
         mBinding.danmaku.setOnClickListener(this::onDanmaku);
         mBinding.version.setOnClickListener(this::onVersion);
         mBinding.reinstall.setOnClickListener(this::onReinstall);
-        mBinding.chatSetting.setOnClickListener(v -> com.fongmi.android.tv.chat.ChatSettingDialog.show(requireActivity()));
+        mBinding.chatSetting.setOnClickListener(v -> com.fongmi.android.tv.chat.ChatSettingActivity.start(requireActivity()));
+        mBinding.shareSetting.setOnClickListener(v -> com.fongmi.android.tv.share.ShareActivity.start(requireActivity()));
         mBinding.clear.setOnClickListener(this::onClear);
         mBinding.vod.setOnLongClickListener(this::onVodEdit);
         mBinding.vodRefresh.setOnClickListener(this::onVodRefresh);
