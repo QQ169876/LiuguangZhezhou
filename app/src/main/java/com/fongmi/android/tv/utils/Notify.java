@@ -22,9 +22,13 @@ import androidx.fragment.app.FragmentActivity;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.chat.ChatConfig;
 import com.fongmi.android.tv.utils.DebugLog;
 import com.fongmi.android.tv.databinding.ViewProgressBinding;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class Notify {
 
@@ -58,6 +62,8 @@ public class Notify {
         } else {
             notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("交流消息").build());
         }
+        // 冷启动就把两个内置提示音装进 SoundPool：load 是异步的，等第一条消息来再初始化会漏掉第一声
+        prewarmChatTone();
     }
 
     /**
@@ -103,23 +109,30 @@ public class Notify {
     }
 
     /**
-     * 「光光·温柔」提示音（马先生 2026-12-02 选定，音源 光光_A_温柔.m4a）：
-     * 已解码为重采样后的 res/raw/chat_guangguang.wav（22050Hz / 单声道 / 16bit PCM，
-     * 约 0.65 秒、峰值 41.8%FS，电平与旧音持平）。保留 WAV 格式是为了让 SoundPool
-     * 在老盒子 / TV 上稳定可播，不引入系统 AAC 解码差异；原 m4a 只在制作时用，不进包。
-     * 不依赖系统短信/通知提示音（盒子/电视上系统提示音常常是静音或没有）。
-     * 用 SoundPool 自己播，而不是塞进通知渠道：渠道声音创建后不可改，且会和这里双响。
-     * 响不响完全由 ChatClient.notifyGlobal 判断（交流页前台不调用 = 自动静音）。
+     * 新消息提示音：两个内置音源都由这里用 SoundPool 自己播，而不是塞进通知渠道
+     * （渠道声音创建后不可改，且会和这里双响）。都用 22050Hz / 单声道 / 16bit PCM WAV，
+     * 不依赖系统提示音（盒子/电视上系统提示音常常是静音或没有），也不引入 AAC 解码差异。
+     *
+     * ① 「光光·温柔」chat_guangguang.wav：764/765 已上线的默认音，约 0.65 秒；
+     * ② 「奶声猫叫」chat_meow.wav：马先生 2026-12-03 改选的 v3「更细更奶」备选音，
+     *    约 0.38 秒，取 v3 无损源 WAV（与「喵-奶声更细-v3.m4a」相关系数 0.9992），
+     *    不经 AAC 二次损失；默认仍是「光光·温柔」。
+     *
+     * 选哪个由 ChatConfig.tone() 决定；响不响完全由 ChatClient.notifyGlobal 判断
+     * （交流页前台不调用 = 自动静音，全屏播放静音另算）。
      */
     private static class Tone {
         static final Tone INSTANCE = new Tone();
         final SoundPool pool;
-        final int id;
-        volatile boolean loaded;
+        final int guangguang;
+        final int meow;
+        /** SoundPool.load 是异步的，按 sampleId 分别记录，未加载完就跳过播放而不是哑掉后报错 */
+        final Map<Integer, Boolean> loaded = new ConcurrentHashMap<>();
 
         Tone() {
             SoundPool p = null;
-            int sid = 0;
+            int g = 0;
+            int m = 0;
             try {
                 p = new SoundPool.Builder().setMaxStreams(1)
                         .setAudioAttributes(new AudioAttributes.Builder()
@@ -127,20 +140,46 @@ public class Notify {
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                                 .build())
                         .build();
-                p.setOnLoadCompleteListener((sp, sampleId, status) -> loaded = status == 0);
-                sid = p.load(App.get(), R.raw.chat_guangguang, 1);
+                p.setOnLoadCompleteListener((sp, sampleId, status) -> loaded.put(sampleId, status == 0));
+                g = p.load(App.get(), R.raw.chat_guangguang, 1);
+                m = p.load(App.get(), R.raw.chat_meow, 1);
             } catch (Throwable t) {
                 DebugLog.d("Notify", "提示音初始化失败 " + t);
             }
             pool = p;
-            id = sid;
+            guangguang = g;
+            meow = m;
         }
     }
 
-    public static void playChatTone() {
+    /** 提前把两个内置提示音装进 SoundPool：避免第一条新消息 / 第一次试听赶上异步加载未完而不响 */
+    public static void prewarmChatTone() {
         try {
             Tone t = Tone.INSTANCE;
-            if (t.pool != null && t.loaded) t.pool.play(t.id, 1f, 1f, 1, 0, 1f);
+            DebugLog.d("Notify", "提示音已预载 " + (t.pool != null));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 按当前设置的音源播放（新消息来时走这里） */
+    public static void playChatTone() {
+        playChatTone(ChatConfig.tone());
+    }
+
+    /**
+     * 指定音源播放：交流设置页试听用，哪怕还没保存也能先听。
+     * 猫叫源 RMS 约为「光光」的 3.8 倍，播放增益相应下调，切换音源时不会突然变吵、
+     * 也不会盖过影片声音；「光光」保持原电平不变。
+     */
+    public static void playChatTone(String kind) {
+        try {
+            Tone t = Tone.INSTANCE;
+            if (t.pool == null) return;
+            boolean meow = ChatConfig.TONE_MEOW.equals(kind);
+            int id = meow ? t.meow : t.guangguang;
+            if (!Boolean.TRUE.equals(t.loaded.get(id))) return;
+            float vol = meow ? 0.35f : 1f;
+            t.pool.play(id, vol, vol, 1, 0, 1f);
         } catch (Throwable ignored) {
         }
     }

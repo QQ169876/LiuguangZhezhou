@@ -53,6 +53,8 @@ public class ChatClient {
     private final Map<String, Integer> limits = new HashMap<>();
     private long maxBytes = 1L << 30;
     private WebSocket ws;
+    /** WS 是否已完成握手：newWebSocket() 返回时 ws 就非 null，但此时还没连上，不能算「可发送」 */
+    private volatile boolean opened;
     private String url;
     private boolean running;
     private int retry;
@@ -90,8 +92,9 @@ public class ChatClient {
         return maxBytes;
     }
 
+    /** 是否真正可以发帧：握手完成且连接还在。断线 / 正在重连时为 false，发送方据此拒绝「假发送」 */
     public boolean connected() {
-        return ws != null;
+        return ws != null && opened;
     }
 
     public void start() {
@@ -122,6 +125,7 @@ public class ChatClient {
         synchronized (pendingPulls) {
             pendingPulls.clear();
         }
+        opened = false;
         if (ws != null) {
             ws.close(1000, "bye");
             ws = null;
@@ -168,12 +172,14 @@ public class ChatClient {
         if (target.isEmpty()) return;
         url = target;
         settingSig = currentSig();
+        opened = false; // 握手完成前一律不可发送，避免消息入队后握手失败被悄悄丢掉
         DebugLog.d("Chat", "WS 连接 " + target);
         Request req = new Request.Builder().url(target).build();
         ws = http.newWebSocket(req, new WebSocketListener() {
             @Override
             public void onOpen(WebSocket webSocket, Response response) {
                 retry = 0;
+                opened = true;
                 ChatEvent.connected();
                 DebugLog.d("Chat", "WS 已连接，频道数=" + joinedChannels().size());
                 joinRooms();
@@ -211,6 +217,7 @@ public class ChatClient {
 
     private void scheduleReconnect() {
         ws = null;
+        opened = false;
         // 断线期间发出的 pull 永远等不到回包，清掉待配对队列，避免重连后新旧响应错位
         synchronized (pendingPulls) {
             pendingPulls.clear();
@@ -297,9 +304,12 @@ public class ChatClient {
         }
     }
 
-    /** 发送文字/分享卡片。payload 为 JSON 字符串，整体加密；id 与本地占位消息共用，避免历史回包重复显示 */
-    public void sendMessage(String channel, String kind, String payload, ChatLimits.FileInfo file, String id) {
-        if (!LowSpec.chat()) return;
+    /**
+     * 发送文字/语音/附件/分享卡片。payload 为 JSON 字符串，整体加密；id 与本地占位消息共用，
+     * 避免历史回包重复显示。返回是否真正投递：断线时不再让上层误以为发送成功。
+     */
+    public boolean sendMessage(String channel, String kind, String payload, ChatLimits.FileInfo file, String id) {
+        if (!LowSpec.chat()) return false;
         try {
             JSONObject o = new JSONObject();
             o.put("t", "msg");
@@ -315,13 +325,24 @@ public class ChatClient {
                 f.put("size", file.size);
                 o.put("file", f);
             }
-            send(o);
+            return send(o);
         } catch (Exception ignored) {
+            return false;
         }
     }
 
-    private synchronized void send(JSONObject o) {
-        if (ws != null) ws.send(o.toString());
+    /**
+     * 返回是否真正投递进 WebSocket 发送队列。
+     * 旧版断线时直接静默丢弃，上层却照样插本地气泡、报「已发送」—— 这是发语音时
+     * 「自己这边显示发出去了、对方永远收不到」的根因。现在断线 / 队列满明确返回 false。
+     *
+     * 这里只判 ws != null，不判 opened：握手期间 join / pull / leave 等控制帧仍要走
+     * OkHttp 的待发队列（连上后自动发出）；若用 connected() 卡住它们，onOpen 前的 pull
+     * 会入队却永远等不到回包，反而把 FIFO 配对队列占住。消息帧的「是否已连上」由
+     * ChatManager 在发送前用 connected() 预检，两处职责分开，互不牵连。
+     */
+    private synchronized boolean send(JSONObject o) {
+        return ws != null && ws.send(o.toString());
     }
 
     private void handle(String text) {

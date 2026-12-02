@@ -10,14 +10,15 @@ import java.util.Iterator;
  * 交流功能配置。pepper 与房间号派生用；服务器地址可从设置页修改。
  * 所有键集中在此，避免散落。
  *
- * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」以外的设置
- * （服务器/已加入频道列表/浮层/消息通知/提示音/全屏播放静音/自动播放语音/全屏观影不自动播放语音/未读提醒开关）
+ * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」「输入框语音/文字模式」以外的设置
+ * （服务器/已加入频道列表/浮层/消息通知/提示音开关/提示音音源选择/全屏播放静音/自动播放语音/全屏观影不自动播放语音/未读提醒开关）
  * 都存在 Prefers。局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat），
  * WebDAV 同步走全量 Prefers；两条路径都不带昵称 —— 昵称是每台设备自己的身份，同步过去会多台顶同一个名字、
  * 消息分不清谁发的。改一台的服务器/频道列表能同步到别的设备（ChatClient.checkSettings 负责落地后重连生效）。
  * 「当前所在频道」是每台设备各自的浏览状态：曾随全量 Prefers 同步，被云端旧值覆盖后
  * 重新进入交流页就丢掉最后频道（马先生 2026-12-02 反馈），现归入本机独有，
  * 永不上传、永不被同步/推送/备份恢复覆盖；未读计数同理。
+ * 「输入框语音/文字模式」也是每台设备各自的浏览状态（TV 端压根没有语音按钮），同样不传不收。
  * 对话记录在独立 chat.db、附件在 cache/chat 文件，二者从不进 Prefers/Backup，永不参与同步。
  */
 public class ChatConfig {
@@ -39,9 +40,15 @@ public class ChatConfig {
      *  只用于本机一次性升级迁移；绝不导出到同步包，也绝不接收外部带进来的同名值。 */
     private static final String KEY_LEGACY_AUTO_VOICE_FULLSCREEN = "chat_auto_play_voice_fullscreen";
     private static final String KEY_TONE = "chat_msg_tone";
+    /** 提示音音源选择：只存两个固定值，避免同步包/备份带进任意字符串导致找不到资源 */
+    private static final String KEY_TONE_KIND = "chat_tone_kind";
+    public static final String TONE_GUANGGUANG = "guangguang";
+    public static final String TONE_MEOW = "meow";
     private static final String KEY_MUTE_FULLSCREEN = "chat_mute_fullscreen";
     private static final String KEY_BADGE = "chat_unread_badge";
     private static final String KEY_UNREAD = "chat_unread";
+    /** 交流页底栏输入框的模式：true=语音（按住说话），false=文字，默认文字。本机独有，见 isLocalOnlyKey() ⑤ */
+    private static final String KEY_INPUT_VOICE_MODE = "chat_input_voice_mode";
 
     public static String pepper() {
         return PEPPER;
@@ -192,9 +199,9 @@ public class ChatConfig {
     }
 
     /**
-     * 新消息提示音：默认开。只在交流页没显示时才响（ChatClient.notifyGlobal 控制），
-     * 交流页打开时自动静音。音源是马先生选定的「光光·温柔」，已解码为内置 PCM WAV，
-     * 不依赖系统提示音。参与同步。
+     * 新消息提示音总开关：默认开。只在交流页没显示时才响（ChatClient.notifyGlobal 控制），
+     * 交流页打开时自动静音。响不响由这一项决定，响哪一个音由 tone() 决定，两者互不影响。
+     * 提示音都是内置 PCM WAV，不依赖系统提示音。参与同步。
      */
     public static boolean msgTone() {
         return Prefers.getBoolean(KEY_TONE, true);
@@ -202,6 +209,28 @@ public class ChatConfig {
 
     public static void msgTone(boolean value) {
         Prefers.put(KEY_TONE, value);
+    }
+
+    /**
+     * 提示音音源：默认「光光·温柔」（764/765 已上线的内置音，升级后行为不突变）；
+     * 备选「奶声猫叫」（马先生 2026-12-03 从 v3 试听版改选「更细更奶」，0.38 秒）。
+     * 两者都是内置 PCM WAV，由 SoundPool 播放，不依赖系统提示音、不读外部文件。
+     * 只认两个固定值，任何未知/缺失值一律回落到默认音 —— 局域网同步、设置分享码、
+     * WebDAV 全量恢复、老版本对端都可能带来没有这个键或值不合法的情况，不能让提示音哑掉。
+     * 属交流设置，参与同步。
+     */
+    public static String tone() {
+        return TONE_MEOW.equals(Prefers.getString(KEY_TONE_KIND, TONE_GUANGGUANG)) ? TONE_MEOW : TONE_GUANGGUANG;
+    }
+
+    public static void tone(String value) {
+        Prefers.put(KEY_TONE_KIND, TONE_MEOW.equals(value) ? TONE_MEOW : TONE_GUANGGUANG);
+    }
+
+    /** 同步落地用的白名单：只接受两个已知音源值 */
+    public static boolean isToneKind(String key, Object value) {
+        if (!KEY_TONE_KIND.equals(key)) return true;
+        return TONE_GUANGGUANG.equals(value) || TONE_MEOW.equals(value);
     }
 
     /**
@@ -242,7 +271,22 @@ public class ChatConfig {
     }
 
     /**
-     * 本机独有的四类键，绝不参与任何跨设备同步（局域网推送 / WebDAV / 本地备份还原）：
+     * 交流页底栏输入框最后一次的模式：true=语音（按住说话），false=文字，默认文字。
+     * 与「当前所在频道」同属每台设备各自的浏览状态：手机停在语音、电视只有文字，同步过去会互相顶掉，
+     * 因此归本机独有，不参与局域网推送 / 设置分享码 / WebDAV 全量同步 / 本地备份还原。
+     * 每次点左侧切换键即时落盘，重新进入交流页（含进程被杀后重建）按最后一次的状态恢复，
+     * 不再一律变回文字模式。TV 端没有语音按钮，不会读写这个键。
+     */
+    public static boolean inputVoiceMode() {
+        return Prefers.getBoolean(KEY_INPUT_VOICE_MODE, false);
+    }
+
+    public static void inputVoiceMode(boolean value) {
+        Prefers.put(KEY_INPUT_VOICE_MODE, value);
+    }
+
+    /**
+     * 本机独有的五类键，绝不参与任何跨设备同步（局域网推送 / WebDAV / 本地备份还原）：
      * ① chat_device 设备唯一 ID：每台设备各自生成，同步了会多台共用同一身份（消息归属串号）；
      * ② chat_nick 昵称：每台设备各自显示的名字，同步了会多台顶同一个名字、消息分不清谁发的；
      * ③ chat_unread 首页未读提醒：每台设备各自收到消息、各自查看，同步会互相清掉对方的红点；
@@ -250,10 +294,13 @@ public class ChatConfig {
      *    曾随全量 Prefers 同步，局域网推送 / 设置分享码 / WebDAV 落地会把云端旧值写回本机，
      *    刚切换的频道被顶回去，重新进入交流页就"不保持最后频道号"（马先生 2026-12-02）。
      *    「已加入频道列表」chat_channels 仍照常同步，新设备照样能看到并由下拉列表一键切过去。
+     * ⑤ chat_input_voice_mode 输入框语音/文字模式：每台设备各自的使用状态，TV 端没有语音按钮、恒为文字。
+     *    与 ④ 同理，不传不收，否则手机刚切到语音会被云端旧值或电视的文字模式顶回去（马先生 2026-12-02）。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
-        return KEY_DEVICE.equals(key) || KEY_NICK.equals(key) || KEY_UNREAD.equals(key) || KEY_CHANNEL.equals(key);
+        return KEY_DEVICE.equals(key) || KEY_NICK.equals(key) || KEY_UNREAD.equals(key)
+                || KEY_CHANNEL.equals(key) || KEY_INPUT_VOICE_MODE.equals(key);
     }
 
     /**
@@ -269,7 +316,7 @@ public class ChatConfig {
     /**
      * 「交流设置」专项同步导出：服务器 / 频道列表 / 各开关，按当前生效值逐项写出
      * （没改过的项也带上默认值，这样推过去是完整对齐，而不是「只推存过的键」）。
-     * 昵称 / 设备 ID / 未读计数由 isLocalOnlyKey 排除，任何情况下都不进同步包。
+     * 昵称 / 设备 ID / 未读计数 / 输入框语音文字模式由 isLocalOnlyKey 排除，任何情况下都不进同步包。
      * KEY_CHANNEL 仍带出，但只作「新设备初始频道」：接收端已经选过频道时一律不采纳
      * （见 applySyncPrefers），保证已有设备永远保持自己最后所在频道。
      * 局域网推送与后面的「设置分享码」共用这一份。
@@ -285,6 +332,7 @@ public class ChatConfig {
             object.put(KEY_AUTO_PLAY_VOICE, autoPlayVoice());
             object.put(KEY_NO_AUTO_VOICE_FULLSCREEN, noAutoVoiceFullscreen());
             object.put(KEY_TONE, msgTone());
+            object.put(KEY_TONE_KIND, tone());
             object.put(KEY_MUTE_FULLSCREEN, muteFullscreen());
             object.put(KEY_BADGE, badgeEnabled());
         } catch (Exception ignored) {
@@ -298,6 +346,7 @@ public class ChatConfig {
      * chat_channel 特殊：本机已经选过频道时一律不覆盖（否则局域网推送 / 设置分享码 /
      * WebDAV 同步会把刚切好的频道顶回云端旧值）；只有本机从未选过频道时，才把对方
      * 带来的频道当初始频道收下 —— 这样「设置分享码」仍能给新设备带一个可直接用的频道。
+     * chat_input_voice_mode 属本机独有，即使对方版本较老、把该键塞进分享码也一律不收。
      */
     public static void applySyncPrefers(String json) {
         if (json == null || json.isEmpty()) return;
@@ -318,6 +367,7 @@ public class ChatConfig {
                     continue;
                 }
                 if (isLocalOnlyKey(key)) continue;
+                if (!isToneKind(key, value)) continue; // 未知提示音值不落地，避免同步包塞坏值
                 Prefers.put(key, value);
             }
         } catch (Exception ignored) {

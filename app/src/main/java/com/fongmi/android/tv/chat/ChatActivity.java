@@ -131,7 +131,9 @@ public class ChatActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         if (!LowSpec.chat()) { finish(); return; }
         EventBus.getDefault().register(this);
-        recorder.setListener(() -> runOnUiThread(() -> finishRecord(false)));
+        // 达到 60 秒上限自动结束：必须尊重用户此刻是否已上滑到取消区，不能无条件发送。
+        // 旧版硬编码 finishRecord(false)，用户已经上滑「松开取消」仍会把语音发出去。
+        recorder.setListener(() -> runOnUiThread(() -> finishRecord(cancelRecord, true)));
         channel = restoreChannel();
         buildUI();
         com.fongmi.android.tv.utils.DebugLog.d("Chat", "进入交流页 频道=" + channel + " TV=" + Util.isLeanback());
@@ -165,7 +167,21 @@ public class ChatActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         leaveChatPage();
+        // 按住说话时按 Home / 来电 / 锁屏 / 切应用：Activity 只是 stop、不会 destroy，
+        // 旧版录音会继续跑，60 秒后在后台自动发出一条用户根本没松手确认的语音。
+        // 页面离开前台一律终止录音（不发送），并把浮层与按钮状态清理干净。
+        abortRecord();
         super.onStop();
+    }
+
+    /** 终止未完成的录音：不发送，只清理状态 */
+    private void abortRecord() {
+        if (!recorder.isRecording()) return;
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音取消：页面离开前台");
+        recorder.cancel();   // 会删掉尚未移交的临时明文文件
+        hideRecordOverlay();
+        resetVoiceBtn();
+        cancelRecord = false;
     }
 
     @Override
@@ -358,6 +374,10 @@ public class ChatActivity extends AppCompatActivity {
             bottom.addView(send);
             root.addView(bottom);
         }
+        // 恢复最后一次的输入模式：与「最后所在频道」同一套本机记忆，语音/文字都按上次退出时的状态还原。
+        // TV 端没有语音按钮，applyVoiceMode() 会强制回落到文字模式，也不会读写这个键。
+        voiceMode = !tv && ChatConfig.inputVoiceMode();
+        applyVoiceMode();
     }
 
     /** 手机端底栏小图标按钮：与左侧语音切换键同款（40dp 方形、6dp padding、FIT_CENTER） */
@@ -393,10 +413,24 @@ public class ChatActivity extends AppCompatActivity {
         ViewCompat.requestApplyInsets(root);
     }
 
-    /** 仿微信切换：文字输入框 ↔ 按住说话（发送键只在文字模式出现） */
+    /**
+     * 仿微信切换：文字输入框 ↔ 按住说话（发送键只在文字模式出现）。
+     * 切完立刻把模式写进本机配置，下次进入交流页（含进程被杀后重建）按最后一次的状态恢复，
+     * 不再一律回到文字模式 —— 与「最后所在频道」同一套记忆方式，但只记本机、不参与跨设备同步。
+     */
     private void toggleVoiceMode() {
         if (voiceBtn == null || switchBtn == null || recorder.isRecording()) return;
         voiceMode = !voiceMode;
+        applyVoiceMode();
+        ChatConfig.inputVoiceMode(voiceMode);
+    }
+
+    /** 把 voiceMode 落到 UI：进入页面恢复与点击切换共用一份显隐逻辑。TV 端没有语音按钮，恒为文字模式。 */
+    private void applyVoiceMode() {
+        if (voiceBtn == null || switchBtn == null || sendBtn == null || input == null) {
+            voiceMode = false;
+            return;
+        }
         input.setVisibility(voiceMode ? View.GONE : View.VISIBLE);
         voiceBtn.setVisibility(voiceMode ? View.VISIBLE : View.GONE);
         sendBtn.setVisibility(voiceMode ? View.GONE : View.VISIBLE);
@@ -563,8 +597,10 @@ public class ChatActivity extends AppCompatActivity {
             Toast.makeText(this, "请先加入频道", Toast.LENGTH_SHORT).show();
             return;
         }
-        ChatManager.get().sendText(channel, text);
-        input.setText("");
+        ChatManager.SendResult r = ChatManager.get().sendText(channel, text);
+        // 断线 / 投递失败时保留草稿并明确提示，不能像旧版那样无条件清空输入框假装发成功了
+        if (r.ok) input.setText("");
+        else Toast.makeText(this, failMessage("消息", r), Toast.LENGTH_LONG).show();
     }
 
     // ---------- 按住说话 ----------
@@ -616,42 +652,58 @@ public class ChatActivity extends AppCompatActivity {
     }
 
     private void finishRecord(boolean cancel) {
+        finishRecord(cancel, false);
+    }
+
+    /**
+     * 结束一次录音。auto=true 表示是录满 60 秒自动结束（用户手指还按在按钮上），
+     * 此时必须沿用 cancelRecord：用户已经上滑到取消区就不能再发出去。
+     */
+    private void finishRecord(boolean cancel, boolean auto) {
         if (!recorder.isRecording()) return;
         hideRecordOverlay();
         File file = recorder.getOutput();
-        int seconds = recorder.stop();
+        int seconds = recorder.stop(); // stop() 会把文件所有权移交给这里，onDestroy 不会再删它
         resetVoiceBtn();
         if (cancel || seconds <= 0) {
-            com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：放弃发送 cancel=" + cancel + " 秒数=" + seconds);
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：放弃发送 cancel=" + cancel + " 秒数=" + seconds + " auto=" + auto);
             if (file != null && file.exists()) file.delete();
-            if (cancel) Toast.makeText(this, "已取消", Toast.LENGTH_SHORT).show();
+            // 旧版「录得太短」静默丢弃、什么都不提示，用户会以为已经发出去了。
+            if (cancel) Toast.makeText(this, auto ? "录音已达 60 秒，已取消" : "已取消", Toast.LENGTH_SHORT).show();
+            else Toast.makeText(this, auto ? "录音未完成，请重试" : "说话时间太短，请按住再久一点", Toast.LENGTH_SHORT).show();
             return;
         }
-        com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：结束 秒数=" + seconds + " 文件=" + (file == null ? "null" : file.length() + "B"));
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：结束 秒数=" + seconds + " 文件=" + (file == null ? "null" : file.length() + "B") + " auto=" + auto);
         // 上传是同步 HTTP，必须放后台线程：在主线程执行会被系统抛 NetworkOnMainThreadException，
         // 旧版因此语音/图片/附件全部发送失败，且被吞成「可能超过限额」。结果回主线程弹提示。
         final File voiceFile = file;
         final int voiceSeconds = seconds;
         final String voiceChannel = channel;
         new Thread(() -> {
-            boolean ok = ChatManager.get().sendVoiceFile(voiceChannel, voiceFile, voiceSeconds);
-            com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送结果 ok=" + ok + " 秒数=" + voiceSeconds);
+            ChatManager.SendResult r = ChatManager.get().sendVoiceFile(voiceChannel, voiceFile, voiceSeconds);
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送结果 ok=" + r.ok + " code=" + r.code + " 秒数=" + voiceSeconds);
+            // 原始录音是明文，上传/缓存用的是加密后的另一份文件；发完即删，不在磁盘上留明文语音。
+            if (voiceFile != null && voiceFile.exists()) voiceFile.delete();
             runOnUiThread(() -> {
-                if (ok) {
+                if (isFinishing() || isDestroyed()) return; // 发完就退出页面时别在已销毁的 Activity 上弹 Toast
+                if (r.ok) {
                     // 成功提示只在调试模式显示：正常使用时列表里多出的语音气泡本身就是反馈，
                     // 不必再弹「已发送语音 X 秒」打扰（马先生 2026-12-02）。失败提示始终保留。
-                    if (com.fongmi.android.tv.utils.DebugLog.isEnabled())
+                    // 但「录满 60 秒自动发送」用户没主动松手，必须明确告知已经发出。
+                    if (auto) Toast.makeText(this, "录音已达 60 秒，已发送", Toast.LENGTH_SHORT).show();
+                    else if (com.fongmi.android.tv.utils.DebugLog.isEnabled())
                         Toast.makeText(this, "已发送语音 " + voiceSeconds + " 秒", Toast.LENGTH_SHORT).show();
                 } else {
-                    Toast.makeText(this, failMessage("语音"), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, failMessage("语音", r), Toast.LENGTH_LONG).show();
                 }
             });
         }, "chat-voice-send").start();
     }
 
-    /** 按服务端返回码给出准确失败原因，不再一律说「可能超过限额」 */
-    private String failMessage(String what) {
-        ChatManager.SendResult r = ChatManager.lastResult();
+    /** 按本次发送返回的结果给出准确失败原因，不再读全局 lastResult（并发发送会串台） */
+    private String failMessage(String what, ChatManager.SendResult r) {
+        if (r == null) return what + "发送失败，请检查交流服务器连接后重试";
+        if ("OFFLINE".equals(r.code)) return "交流服务器未连接，" + what + "未发送，请检查网络后重试";
         if ("TOO_LARGE".equals(r.code)) {
             return what + "超过服务端限额" + (r.limit > 0 ? "（上限 " + (r.limit / 1024 / 1024) + " MB）" : "") + "，请缩小后重发";
         }
@@ -825,14 +877,15 @@ public class ChatActivity extends AppCompatActivity {
         final String fileChannel = channel;
         final String what = voice ? "语音" : "附件";
         new Thread(() -> {
-            boolean ok = voice ? ChatManager.get().sendVoice(fileChannel, uri) : ChatManager.get().sendFile(fileChannel, uri, "file", null);
+            ChatManager.SendResult r = voice ? ChatManager.get().sendVoice(fileChannel, uri) : ChatManager.get().sendFile(fileChannel, uri, "file", null);
             runOnUiThread(() -> {
-                if (ok) {
+                if (isFinishing() || isDestroyed()) return;
+                if (r.ok) {
                     // 同录音直发：成功提示仅在调试模式显示，失败提示始终保留
                     if (com.fongmi.android.tv.utils.DebugLog.isEnabled())
                         Toast.makeText(this, "已发送", Toast.LENGTH_SHORT).show();
                 } else {
-                    Toast.makeText(this, failMessage(what), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, failMessage(what, r), Toast.LENGTH_LONG).show();
                 }
             });
         }, "chat-file-send").start();
@@ -962,6 +1015,9 @@ public class ChatActivity extends AppCompatActivity {
         } else if (e.getType() == ChatEvent.Type.ACK) {
             // 本地占位消息拿到服务端 seq/ts 后原位对齐，避免盒子时钟不准造成顺序倒挂
             if (e.getSeq() > 0) adapter.bindSeq(e.getId(), e.getSeq(), e.getTs());
+        } else if (e.getType() == ChatEvent.Type.REMOVE) {
+            // 发送帧投递失败：撤掉刚插进来的本地占位气泡，不留一条谁都收不到的幽灵消息
+            if (adapter != null) adapter.remove(e.getId());
         } else if (e.getType() == ChatEvent.Type.MESSAGE) {
             ChatMessage m = e.getMessage();
             if (m != null && !TextUtils.isEmpty(m.channel) && m.channel.equals(channel)) {

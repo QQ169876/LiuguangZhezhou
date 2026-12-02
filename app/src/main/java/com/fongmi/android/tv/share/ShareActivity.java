@@ -254,8 +254,12 @@ public class ShareActivity extends AppCompatActivity {
     }
 
     private void sendToChat(String code) {
-        ChatManager.get().sendSettingShare(ChatConfig.channel(), "设置分享码", code);
-        Toast.makeText(this, "已发到当前交流频道", Toast.LENGTH_SHORT).show();
+        // 断线时 sendSettingShare 不会插本地占位、也不会投递；旧版无条件弹「已发到当前交流频道」，
+        // 用户以为发出去了、对方却收不到。按本次发送结果给准确反馈。
+        ChatManager.SendResult r = ChatManager.get().sendSettingShare(ChatConfig.channel(), "设置分享码", code);
+        if (r.ok) Toast.makeText(this, "已发到当前交流频道", Toast.LENGTH_SHORT).show();
+        else Toast.makeText(this, "OFFLINE".equals(r.code) ? "交流服务器未连接，未发送，请检查网络后重试"
+                : "发送失败，请检查交流服务器连接后重试", Toast.LENGTH_LONG).show();
     }
 
     /* ---------- 导入 ---------- */

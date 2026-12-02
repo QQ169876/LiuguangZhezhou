@@ -140,6 +140,20 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         notifyItemInserted(items.size() - 1);
     }
 
+    /** 发送帧投递失败：把刚插入的本地占位气泡撤掉，返回是否真的移除了 */
+    public boolean remove(String id) {
+        if (TextUtils.isEmpty(id)) return false;
+        boolean removed = false;
+        for (int i = items.size() - 1; i >= 0; i--) {
+            if (id.equals(items.get(i).id)) {
+                items.remove(i);
+                notifyItemRemoved(i);
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
     /** 更早的一批插到顶部时保持当前可见位置，不整表重建导致跳动 */
     public void addTop(List<ChatMessage> list) {
         Set<String> ids = new HashSet<>();

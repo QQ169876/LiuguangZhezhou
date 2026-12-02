@@ -23,7 +23,7 @@ public class ChatEvent {
     private long seq;
     private long ts;
 
-    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD }
+    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD, REMOVE }
 
     private ChatEvent(Type type) {
         this.type = type;
@@ -49,6 +49,13 @@ public class ChatEvent {
     public static void message(ChatMessage m) {
         ChatEvent e = new ChatEvent(Type.MESSAGE);
         e.message = m;
+        EventBus.getDefault().post(e);
+    }
+
+    /** 发送帧投递失败：撤回刚插入的本地占位消息，避免显示一条对方永远收不到的气泡 */
+    public static void remove(String id) {
+        ChatEvent e = new ChatEvent(Type.REMOVE);
+        e.id = id;
         EventBus.getDefault().post(e);
     }
 

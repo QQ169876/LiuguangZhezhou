@@ -169,10 +169,12 @@ public class WebDavData {
      * debug_：调试流水账是本机排查用的（debug_up_len 是这台设备流水账传到哪了的标记），别同步到全家设备
      * config_ 系列是本机正在用的源地址（config_0=点播源 config_1=直播源 config_2=壁纸，
      * config_cache_url_0/1 是源内容缓存的 URL 标记）——不传不收不合不落库，每台设备各配各的源。
-     * chat_device / chat_nick / chat_unread / chat_channel 由 ChatConfig.isLocalOnlyKey 归到本机独有：
+     * chat_device / chat_nick / chat_unread / chat_channel / chat_input_voice_mode 由 ChatConfig.isLocalOnlyKey 归到本机独有：
      * 设备 ID 与昵称是「这台设备是谁」，同步过去会多台设备共用同一身份、顶同一个名字；未读计数是各自提醒状态；
      * chat_channel 是「这台设备当前停在哪个频道」——马先生 2026-12-02 反馈重新进入交流页不保持最后频道号，
      * 根因就是它随全量 Prefers 同步被云端旧值覆盖，现改为本机独有、不传不收不合不落库。
+     * chat_input_voice_mode 是「这台设备底栏停在语音还是文字」——同一天反馈输入框切到语音、返回再进又变回文字，
+     * 它同样是本机浏览状态（TV 端没有语音按钮、恒为文字），同步过去会互相顶掉，也归本机独有。
      * 昵称按马先生 2026-12-02 要求也不参与任何同步，局域网里另有独立的「交流设置」勾选项专门推其余设置。
      * chat_auto_play_voice_fullscreen 是已废弃且语义反转的旧键（旧版 true=全屏自动播，
      * 新版 chat_no_auto_voice_fullscreen true=全屏不自动播），由 ChatConfig.isDeprecatedChatKey 归到此类：

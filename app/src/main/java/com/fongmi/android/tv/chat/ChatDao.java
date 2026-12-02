@@ -30,6 +30,10 @@ public interface ChatDao {
     @Query("SELECT * FROM chat_message WHERE id = :id")
     ChatMessage find(String id);
 
+    /** 发送帧投递失败时删掉刚插入的本地占位，避免留下谁都收不到的幽灵消息 */
+    @Query("DELETE FROM chat_message WHERE id = :id")
+    void delete(String id);
+
     @Query("SELECT COUNT(*) FROM chat_message WHERE room = :room AND read = 0")
     int unread(String room);
 

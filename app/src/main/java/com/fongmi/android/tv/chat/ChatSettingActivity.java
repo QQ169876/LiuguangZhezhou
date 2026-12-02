@@ -44,6 +44,8 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox overlayBox;
     private CheckBox notifyBox;
     private CheckBox toneBox;
+    private Button tonePickBtn;
+    private String pendingTone;
     private CheckBox muteFullBox;
     private CheckBox autoVoiceBox;
     private CheckBox noVoiceFullBox;
@@ -100,7 +102,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         root.addView(title, titleLp);
 
         TextView tip = new TextView(this);
-        tip.setText("服务器、昵称、频道、消息通知、提示音、自动播放语音及其全屏观影例外都集中在此设置。对话记录与附件仅存本机，不参与局域网 / WebDAV 同步。");
+        tip.setText("服务器、昵称、频道、消息通知、提示音及其音源选择、自动播放语音及其全屏观影例外都集中在此设置。对话记录与附件仅存本机，不参与局域网 / WebDAV 同步。");
         tip.setTextColor(0xFFAAAAAA);
         tip.setTextSize(tv ? 15 : 13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-2, -2);
@@ -127,9 +129,14 @@ public class ChatSettingActivity extends AppCompatActivity {
         addSection(root, "消息通知设置");
         notifyBox = addCheck(root, "新消息通知（交流页外弹出系统通知）", ChatConfig.notifyOnPlay());
         toneBox = addCheck(root, "新消息提示音（交流页打开时自动静音）", ChatConfig.msgTone());
+        // 音源选择：默认仍是已上线的「光光·温柔」，猫叫只作备选，升级后行为不突变
+        pendingTone = ChatConfig.tone();
+        tonePickBtn = addButton(root, toneLabel(), v -> chooseTone());
+        addButton(root, "试听当前提示音", v -> com.fongmi.android.tv.utils.Notify.playChatTone(pendingTone));
+        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「光光·温柔」，备选「奶声猫叫」（0.38 秒）。选中后可直接试听，保存后生效；此选择参与局域网 / WebDAV 同步。关掉上面的「新消息提示音」总开关则任何音都不响。");
         muteFullBox = addCheck(root, "全屏播放时新消息静音", ChatConfig.muteFullscreen());
         overlayBox = addCheck(root, "播放时显示交流浮层", ChatConfig.overlayOnPlay());
-        addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。提示音为内置短音，不依赖系统提示音。「全屏播放时新消息静音」只静提示音，不管通知横幅 / 浮层 / 未读角标，也不决定语音消息要不要自动播放（那由下面「自动播放语音消息」单独控制），两者互不影响。");
+        addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。「全屏播放时新消息静音」只静提示音，不管通知横幅 / 浮层 / 未读角标，也不决定语音消息要不要自动播放（那由下面「自动播放语音消息」单独控制），两者互不影响。");
 
         addSection(root, "自动播放语音设置");
         autoVoiceBox = addCheck(root, "自动播放语音消息（任何状态下）", ChatConfig.autoPlayVoice());
@@ -295,12 +302,34 @@ public class ChatSettingActivity extends AppCompatActivity {
         ChatConfig.autoPlayVoice(autoVoiceBox.isChecked());
         ChatConfig.noAutoVoiceFullscreen(noVoiceFullBox.isChecked());
         ChatConfig.msgTone(toneBox.isChecked());
+        ChatConfig.tone(pendingTone);
         ChatConfig.muteFullscreen(muteFullBox.isChecked());
         ChatConfig.badgeEnabled(badgeBox.isChecked());
         ChatClient.get().restart();
         ChatEvent.unread();
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
         finish();
+    }
+
+    private String toneLabel() {
+        return "提示音：" + (ChatConfig.TONE_MEOW.equals(pendingTone) ? "奶声猫叫" : "光光·温柔") + "（点击切换）";
+    }
+
+    /** 提示音音源单选：选中即试听，保存才落地；返回不保存时不会改动现有设置 */
+    private void chooseTone() {
+        String[] labels = {"光光·温柔（默认）", "奶声猫叫（备选）"};
+        String[] values = {ChatConfig.TONE_GUANGGUANG, ChatConfig.TONE_MEOW};
+        int current = ChatConfig.TONE_MEOW.equals(pendingTone) ? 1 : 0;
+        new AlertDialog.Builder(this)
+                .setTitle("新消息提示音")
+                .setSingleChoiceItems(labels, current, (d, which) -> {
+                    pendingTone = values[which];
+                    tonePickBtn.setText(toneLabel());
+                    com.fongmi.android.tv.utils.Notify.playChatTone(pendingTone);
+                    d.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void chooseChannel() {

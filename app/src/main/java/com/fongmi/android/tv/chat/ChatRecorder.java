@@ -110,18 +110,33 @@ public class ChatRecorder {
     public int stop() {
         if (!recording) return 0;
         long ms = SystemClock.elapsedRealtime() - startAt;
+        boolean stopFailed = false;
         try {
             recorder.stop();
         } catch (Exception e) {
-            ms = 0;
+            // 录满 60 秒时 MediaRecorder 会自行停止并回调 onMaxDuration，此时再 stop() 常抛异常。
+            // 旧版把 ms 直接归零，导致这段明明录了 60 秒的语音被判成「太短」丢掉。
+            stopFailed = true;
         }
         release();
         recording = false;
-        if (output == null || !output.exists() || output.length() == 0) return 0;
-        long fileMs = ms == 0 ? -1 : durationOf(output);
+        // 文件所有权已交给调用方（ChatActivity 在后台线程里上传、发完自己删明文）。
+        // 这里把 output 置空，之后 onDestroy 里的 cancel() 就不会把正在上传的录音文件删掉 ——
+        // 旧版用户「松手后立刻退出交流页」偶发语音发送失败，根因就在这里。
+        File done = output;
+        output = null;
+        if (done == null || !done.exists() || done.length() == 0) return 0;
+        // 容器里的 mvhd 时长最可信，且不受 stop() 是否抛异常影响：只要 moov 已写全，
+        // 就说明音频已正常收尾，可以照常发送。
+        long fileMs = durationOf(done);
+        // stop() 失败且容器没写全时才丢弃，避免把播不了的坏文件发出去。
+        if (fileMs <= 0 && stopFailed) {
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音容器未写全且 stop 失败，放弃本次录音");
+            return 0;
+        }
         int seconds = roundSec(fileMs > 0 ? fileMs : ms);
         com.fongmi.android.tv.utils.DebugLog.d("Chat",
-                "录音时长 墙钟/单调=" + ms + "ms 文件=" + fileMs + "ms 最终=" + seconds + "秒");
+                "录音时长 单调=" + ms + "ms 文件=" + fileMs + "ms 最终=" + seconds + "秒 stopFailed=" + stopFailed);
         if (seconds < 1) return 0;
         return Math.min(seconds, 60);
     }
