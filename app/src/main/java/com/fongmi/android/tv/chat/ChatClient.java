@@ -3,6 +3,7 @@ package com.fongmi.android.tv.chat;
 import android.app.Activity;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
@@ -97,6 +98,27 @@ public class ChatClient {
         return ws != null && opened;
     }
 
+    /**
+     * 后台线程专用：语音 / 附件的上传要半秒到一秒，期间很可能正好撞上一次重连窗口。
+     * 给连接一点恢复时间，别把已经上传成功的语音当成「未发送」丢掉。
+     * 主线程（文字 / 分享）不要调用，会卡 UI。返回等待结束时是否可发。
+     */
+    public boolean awaitConnected(long timeoutMs) {
+        long end = SystemClock.elapsedRealtime() + timeoutMs;
+        while (SystemClock.elapsedRealtime() < end) {
+            if (connected()) return true;
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        boolean ok = connected();
+        if (!ok) DebugLog.d("Chat", "等待连接超时，仍未连上");
+        return ok;
+    }
+
     public void start() {
         if (!LowSpec.chat()) return;
         if (running && ws != null) return;
@@ -126,9 +148,13 @@ public class ChatClient {
             pendingPulls.clear();
         }
         opened = false;
-        if (ws != null) {
-            ws.close(1000, "bye");
-            ws = null;
+        WebSocket cur = ws;
+        ws = null; // 先摘掉引用：close 触发的 onClosed 属于「旧连接」，不能再动当前状态
+        if (cur != null) {
+            try {
+                cur.close(1000, "bye");
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -173,11 +199,31 @@ public class ChatClient {
         url = target;
         settingSig = currentSig();
         opened = false; // 握手完成前一律不可发送，避免消息入队后握手失败被悄悄丢掉
+        main.removeCallbacks(reconnect); // 已排队的退避重连别再叠一次
+        // restart / 网络恢复 / 退避重连可能叠在一起调用 connect()。以前旧连接不摘干净：
+        // 它仍会收消息，关闭时又把「当前连接」的 ws/opened 一起清掉，于是刚连上也判成断线——
+        // 语音被拦下、历史补拉丢失、页面不刷新（马先生 2026-12-03 网盘日志定位）。
+        WebSocket prev = ws;
+        ws = null;
+        if (prev != null) {
+            try { prev.cancel(); } catch (Throwable ignored) { }
+        }
         DebugLog.d("Chat", "WS 连接 " + target);
         Request req = new Request.Builder().url(target).build();
         ws = http.newWebSocket(req, new WebSocketListener() {
+            /** 只认当前这条连接：旧连接的迟到回调一律忽略，不许改状态、不许再收消息 */
+            private boolean stale(WebSocket w) {
+                WebSocket cur = ws;
+                if (cur != null && cur != w) {
+                    DebugLog.d("Chat", "忽略旧连接回调");
+                    return true;
+                }
+                return false;
+            }
+
             @Override
             public void onOpen(WebSocket webSocket, Response response) {
+                if (stale(webSocket)) return;
                 retry = 0;
                 opened = true;
                 ChatEvent.connected();
@@ -189,19 +235,20 @@ public class ChatClient {
 
             @Override
             public void onMessage(WebSocket webSocket, String text) {
+                if (stale(webSocket)) return;
                 handle(text);
             }
 
             @Override
             public void onClosed(WebSocket webSocket, int code, String reason) {
                 DebugLog.d("Chat", "WS 已关闭 code=" + code + " " + reason);
-                scheduleReconnect();
+                scheduleReconnect(webSocket);
             }
 
             @Override
             public void onFailure(WebSocket webSocket, Throwable t, Response response) {
                 DebugLog.d("Chat", "WS 失败 " + t);
-                scheduleReconnect();
+                scheduleReconnect(webSocket);
             }
         });
     }
@@ -215,7 +262,15 @@ public class ChatClient {
         for (String ch : joinedChannels()) pull(ch, 0, true);
     }
 
-    private void scheduleReconnect() {
+    private void scheduleReconnect(WebSocket webSocket) {
+        // 主动 stop()（restart / 退出）触发的关闭回调：running 已是 false，绝不能清状态，
+        // 否则会把刚建好的新连接一起抹掉，connected() 长时间误报断线。
+        if (!running) return;
+        WebSocket cur = ws;
+        if (cur != null && cur != webSocket) {
+            DebugLog.d("Chat", "忽略旧连接断线回调，当前连接保持");
+            return;
+        }
         ws = null;
         opened = false;
         // 断线期间发出的 pull 永远等不到回包，清掉待配对队列，避免重连后新旧响应错位
@@ -223,7 +278,6 @@ public class ChatClient {
             pendingPulls.clear();
         }
         ChatEvent.disconnected();
-        if (!running) return;
         main.removeCallbacks(reconnect);
         long delay = Math.min(30000L, 1000L << Math.min(retry++, 5));
         DebugLog.d("Chat", "WS 将在 " + delay + "ms 后重连");
@@ -310,6 +364,10 @@ public class ChatClient {
      */
     public boolean sendMessage(String channel, String kind, String payload, ChatLimits.FileInfo file, String id) {
         if (!LowSpec.chat()) return false;
+        if (!connected()) {
+            DebugLog.d("Chat", "消息帧未投递：连接未就绪 kind=" + kind);
+            return false;
+        }
         try {
             JSONObject o = new JSONObject();
             o.put("t", "msg");
@@ -342,7 +400,12 @@ public class ChatClient {
      * ChatManager 在发送前用 connected() 预检，两处职责分开，互不牵连。
      */
     private synchronized boolean send(JSONObject o) {
-        return ws != null && ws.send(o.toString());
+        WebSocket cur = ws;
+        if (cur == null) {
+            DebugLog.d("Chat", "控制帧未投递：ws 为空 t=" + o.optString("t"));
+            return false;
+        }
+        return cur.send(o.toString());
     }
 
     private void handle(String text) {
@@ -367,6 +430,7 @@ public class ChatClient {
                 String id = o.optString("id");
                 long seq = o.optLong("seq");
                 long ts = o.optLong("ts");
+                DebugLog.d("Chat", "ack id=" + id + " seq=" + seq);
                 // 自己发的消息：本地占位落库时没有服务端 seq，收到 ack 补上，
                 // 之后历史回包按同 id 合并就不会再多出一条（马先生 2026-12-02 内容回滚修复）
                 if (!TextUtils.isEmpty(id) && seq > 0) {
@@ -501,7 +565,10 @@ public class ChatClient {
             req = q == null ? null : q.pollFirst();
         }
         String channel = channelOfRoom(room);
-        if (channel == null) return;
+        if (channel == null) {
+            DebugLog.d("Chat", "历史回包丢弃：房间已不在频道列表 room=" + room);
+            return;
+        }
         JSONArray items = o.optJSONArray("items");
         List<ChatMessage> list = new ArrayList<>();
         if (items != null) {
@@ -515,6 +582,8 @@ public class ChatClient {
         // 取不到说明是过期/意外响应，一律当成增量合并，绝不整表替换，避免把当前列表打回旧一页。
         boolean sync = req != null && req.sync;
         long before = req == null ? -1 : req.before;
+        DebugLog.d("Chat", "历史回包 条数=" + list.size() + " 配对=" + (req != null)
+                + " sync=" + sync + " before=" + before + " hasMore=" + o.optBoolean("hasMore"));
         ChatEvent.history(room, list, o.optBoolean("hasMore"), sync, before);
     }
 
@@ -528,6 +597,13 @@ public class ChatClient {
         m.kind = j.optString("kind", "text");
         m.cipher = j.optString("ct");
         m.mine = false;
+        // 自己刚发的消息被重连补拉 / 重复连接回包带回来时，Room 的 REPLACE 会把「本设备」冲成
+        // 「别人」，重进页面后语音跑到左边、看着像内容回滚。库里已有同 id 的自发占位就保留 mine。
+        try {
+            ChatMessage old = ChatDatabase.get().dao().find(m.id);
+            if (old != null && old.mine) m.mine = true;
+        } catch (Throwable ignored) {
+        }
         JSONObject f = j.optJSONObject("file");
         if (f != null) {
             m.fileId = f.optString("id");

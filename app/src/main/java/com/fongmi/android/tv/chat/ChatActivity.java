@@ -1000,6 +1000,9 @@ public class ChatActivity extends AppCompatActivity {
             // 会把当前列表整表替换成「旧的一页」，正是内容回滚的最大来源。
             if (TextUtils.isEmpty(channel) || !ChatCrypto.room(channel).equals(e.getRoom())) return;
             List<ChatMessage> items = e.getItems();
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "历史合并 条数="
+                    + (items == null ? 0 : items.size()) + " sync=" + e.isSync()
+                    + " before=" + e.getBefore() + " 当前游标=" + before);
             if (items == null || items.isEmpty()) return;
             long reqBefore = e.getBefore();
             // 首屏 / 后台补拉：有序合并（只增不减）；分页拉更早的一批：合并后保持滚动锚点
@@ -1017,9 +1020,13 @@ public class ChatActivity extends AppCompatActivity {
             if (e.getSeq() > 0) adapter.bindSeq(e.getId(), e.getSeq(), e.getTs());
         } else if (e.getType() == ChatEvent.Type.REMOVE) {
             // 发送帧投递失败：撤掉刚插进来的本地占位气泡，不留一条谁都收不到的幽灵消息
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "列表撤回占位 id=" + e.getId());
             if (adapter != null) adapter.remove(e.getId());
         } else if (e.getType() == ChatEvent.Type.MESSAGE) {
             ChatMessage m = e.getMessage();
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "列表合并消息 id=" + (m == null ? "" : m.id)
+                    + " kind=" + (m == null ? "" : m.kind) + " mine=" + (m != null && m.mine)
+                    + " 频道=" + (m == null ? "" : m.channel));
             if (m != null && !TextUtils.isEmpty(m.channel) && m.channel.equals(channel)) {
                 // 实时消息也走有序合并：本地自发占位与服务端回包同 id 时只保留一条，
                 // 不再无脑追加到列表末尾造成顺序倒挂；不在底部时保持正在看的位置。

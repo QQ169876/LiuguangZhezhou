@@ -246,7 +246,6 @@ public class ChatManager {
     public SendResult sendVoiceFile(String channel, File file, int seconds) {
         if (!LowSpec.chat()) return result(false, "LOW_SPEC", 0);
         if (TextUtils.isEmpty(channel) || file == null || !file.exists()) return result(false, "EMPTY", 0);
-        if (!ChatClient.get().connected()) return offline("语音");
         String localId = null;
         try {
             byte[] plain;
@@ -276,7 +275,9 @@ public class ChatManager {
             ChatClient.UploadResult up = ChatClient.get().uploadChecked(channel, info, cipherBytes);
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音上传结果 ok=" + up.ok + " code=" + up.code + " limit=" + up.limit);
             if (!up.ok) return result(false, up.code, up.limit);
-            if (!ChatClient.get().connected()) return offline("语音");
+            // 上传耗时半秒到一秒，期间可能撞上重连窗口。这里只在后台线程等连接恢复，
+            // 不再拿一次 connected() 快照就把已上传成功的语音判成「未发送」。
+            if (!ChatClient.get().awaitConnected(1500)) return offline("语音");
             // 上传成功就把密文写进本地缓存：自己发的图片/视频立刻能出缩略图、点开秒播，
             // 不必再向服务端回拉自己的附件（马先生 2026-12-02「发送的图片不显示」根因之一）
             cacheCipher(info.id, cipherBytes);
@@ -306,7 +307,6 @@ public class ChatManager {
     public SendResult sendFile(String channel, Uri uri, String kind, String forceExt) {
         if (!LowSpec.chat()) return result(false, "LOW_SPEC", 0);
         if (TextUtils.isEmpty(channel) || uri == null) return result(false, "EMPTY", 0);
-        if (!ChatClient.get().connected()) return offline("附件");
         String localId = null;
         try {
             String name = forceExt != null ? "voice." + forceExt : fileName(uri);
@@ -335,7 +335,7 @@ public class ChatManager {
             byte[] cipherBytes = ChatCrypto.encryptBytes(channel, plain);
             ChatClient.UploadResult up = ChatClient.get().uploadChecked(channel, info, cipherBytes);
             if (!up.ok) return result(false, up.code, up.limit);
-            if (!ChatClient.get().connected()) return offline("附件");
+            if (!ChatClient.get().awaitConnected(1500)) return offline("附件");
             cacheCipher(info.id, cipherBytes);
 
             JSONObject payload = new JSONObject();
