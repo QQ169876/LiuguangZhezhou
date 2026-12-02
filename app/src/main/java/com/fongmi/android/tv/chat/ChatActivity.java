@@ -514,9 +514,16 @@ public class ChatActivity extends AppCompatActivity {
             return;
         }
         com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：结束 秒数=" + seconds + " 文件=" + (file == null ? "null" : file.length() + "B"));
-        boolean ok = ChatManager.get().sendVoiceFile(channel, file, seconds);
-        com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送结果 ok=" + ok + " 秒数=" + seconds);
-        Toast.makeText(this, ok ? "已发送语音 " + seconds + " 秒" : failMessage("语音"), Toast.LENGTH_LONG).show();
+        // 上传是同步 HTTP，必须放后台线程：在主线程执行会被系统抛 NetworkOnMainThreadException，
+        // 旧版因此语音/图片/附件全部发送失败，且被吞成「可能超过限额」。结果回主线程弹提示。
+        final File voiceFile = file;
+        final int voiceSeconds = seconds;
+        final String voiceChannel = channel;
+        new Thread(() -> {
+            boolean ok = ChatManager.get().sendVoiceFile(voiceChannel, voiceFile, voiceSeconds);
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送结果 ok=" + ok + " 秒数=" + voiceSeconds);
+            runOnUiThread(() -> Toast.makeText(this, ok ? "已发送语音 " + voiceSeconds + " 秒" : failMessage("语音"), Toast.LENGTH_LONG).show());
+        }, "chat-voice-send").start();
     }
 
     /** 按服务端返回码给出准确失败原因，不再一律说「可能超过限额」 */
@@ -691,8 +698,13 @@ public class ChatActivity extends AppCompatActivity {
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         boolean voice = req == REQ_FILE + 1;
-        boolean ok = voice ? ChatManager.get().sendVoice(channel, uri) : ChatManager.get().sendFile(channel, uri, "file", null);
-        Toast.makeText(this, ok ? "已发送" : failMessage(voice ? "语音" : "附件"), Toast.LENGTH_LONG).show();
+        // 同上：附件上传含同步 HTTP，放后台线程，结果回主线程弹提示
+        final String fileChannel = channel;
+        final String what = voice ? "语音" : "附件";
+        new Thread(() -> {
+            boolean ok = voice ? ChatManager.get().sendVoice(fileChannel, uri) : ChatManager.get().sendFile(fileChannel, uri, "file", null);
+            runOnUiThread(() -> Toast.makeText(this, ok ? "已发送" : failMessage(what), Toast.LENGTH_LONG).show());
+        }, "chat-file-send").start();
     }
 
     private void onShareClick(ChatMessage m) {

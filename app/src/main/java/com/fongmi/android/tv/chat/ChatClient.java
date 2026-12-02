@@ -507,6 +507,8 @@ public class ChatClient {
             }
         } catch (Exception e) {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "上传异常：" + e);
+            // 异常不能吞成 code=null，否则 UI 会误报「可能超过限额」（2026-12-02 语音失败根因）
+            result.code = "EXCEPTION";
         }
         return result;
     }

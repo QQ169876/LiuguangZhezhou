@@ -2,10 +2,14 @@ package com.fongmi.android.tv.chat;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -71,6 +75,8 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     public void onBindViewHolder(@NonNull VH h, int pos) {
         final ChatMessage m = items.get(pos);
         String text = m.getPlain();
+        boolean mine = isMine(m, text);
+        applyAlign(h, mine);
         String display;
         if ("share".equals(m.kind)) {
             try {
@@ -91,10 +97,10 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         } else if ("voice".equals(m.kind)) {
             String fn = m.fileName == null ? "" : m.fileName;
             String dur = fn.replaceAll("[^0-9]", "");
-            display = (m.mine ? "我" : "") + " [语音" + (dur.isEmpty() ? "" : " " + dur + "秒") + "] 点击播放";
+            display = (mine ? "我" : "") + " [语音" + (dur.isEmpty() ? "" : " " + dur + "秒") + "] 点击播放";
         } else if ("file".equals(m.kind)) {
             String fn = m.fileName == null ? "" : m.fileName;
-            display = (m.mine ? "我" : "") + " [" + (isImage(fn) ? "图片" : isVideo(fn) ? "视频" : "附件") + "] " + fn
+            display = (mine ? "我" : "") + " [" + (isImage(fn) ? "图片" : isVideo(fn) ? "视频" : "附件") + "] " + fn
                     + (isMedia(fn) ? "（点击查看完整）" : "");
         } else {
             try {
@@ -117,6 +123,36 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             else if ("setting".equals(m.kind)) click.setting(m);
             else if ("file".equals(m.kind) || "voice".equals(m.kind)) click.file(m);
         });
+    }
+
+    /**
+     * 微信式左右分栏：本设备发的靠右（绿色气泡），其他用户消息靠左（深灰气泡）。
+     * 本地插入的消息 mine=true；补拉/广播回来的按 payload.dev 比对本机持久化 deviceId，
+     * 这样从服务端历史里拉回的自己消息也仍然靠右。
+     */
+    private static boolean isMine(ChatMessage m, String plain) {
+        if (m.mine) return true;
+        try {
+            String dev = new org.json.JSONObject(plain).optString("dev", "");
+            return !dev.isEmpty() && dev.equals(ChatConfig.deviceId());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static void applyAlign(VH h, boolean mine) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) h.bubble.getLayoutParams();
+        lp.gravity = (mine ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL;
+        h.bubble.setLayoutParams(lp);
+        float density = h.itemView.getResources().getDisplayMetrics().density;
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(mine ? Color.parseColor("#FF2F7A5B") : Color.parseColor("#FF3A4049"));
+        bg.setCornerRadius(12 * density);
+        h.bubble.setBackground(bg);
+        h.text.setTextColor(Color.WHITE);
+        // 长文本最多占屏宽 72%，超出换行，避免气泡铺满整行
+        int maxW = (int) (h.itemView.getResources().getDisplayMetrics().widthPixels * 0.72f);
+        h.text.setMaxWidth(maxW);
     }
 
     /** 媒体附件显示缩略图：本地缓存解密后交给 Glide；没有缓存时先不显示，点开时再下载 */
@@ -183,11 +219,13 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     }
 
     static class VH extends RecyclerView.ViewHolder {
+        final LinearLayout bubble;
         final TextView text;
         final ImageView thumb;
 
         VH(View v) {
             super(v);
+            bubble = v.findViewById(R.id.chatBubble);
             text = v.findViewById(R.id.chatText);
             thumb = v.findViewById(R.id.chatThumb);
         }

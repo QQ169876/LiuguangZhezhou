@@ -1,32 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/chatItem"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginTop="6dp"
-    android:layout_marginBottom="6dp"
     android:background="?android:attr/selectableItemBackground"
     android:focusable="true"
-    android:orientation="vertical"
-    android:padding="10dp">
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="5dp"
+    android:paddingBottom="5dp">
 
-    <!-- 图片/视频缩略图：仅媒体附件显示，点击查看完整内容（微信式两步） -->
-    <ImageView
-        android:id="@+id/chatThumb"
-        android:layout_width="match_parent"
+    <!-- 微信式气泡：本设备发的靠右，其他用户消息靠左（gravity 由 ChatAdapter 按归属设置） -->
+    <LinearLayout
+        android:id="@+id/chatBubble"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="6dp"
-        android:adjustViewBounds="true"
-        android:contentDescription="媒体缩略图"
-        android:maxHeight="220dp"
-        android:scaleType="centerCrop"
-        android:visibility="gone" />
+        android:layout_gravity="start"
+        android:orientation="vertical"
+        android:padding="9dp">
 
-    <TextView
-        android:id="@+id/chatText"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textColor="?android:attr/textColorPrimary"
-        android:textSize="15sp" />
+        <!-- 图片/视频缩略图：仅媒体附件显示，点击查看完整内容（微信式两步） -->
+        <ImageView
+            android:id="@+id/chatThumb"
+            android:layout_width="180dp"
+            android:layout_height="180dp"
+            android:layout_marginBottom="6dp"
+            android:contentDescription="媒体缩略图"
+            android:scaleType="centerCrop"
+            android:visibility="gone" />
 
-</LinearLayout>
+        <TextView
+            android:id="@+id/chatText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@android:color/white"
+            android:textSize="15sp" />
+
+    </LinearLayout>
+
+</FrameLayout>
