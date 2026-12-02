@@ -103,6 +103,7 @@ public class MoonSetting {
     }
 
     public static boolean isSyncable() {
+        if (com.fongmi.android.tv.setting.LowSpec.sync()) return false; // 低配置：影视站同步整条链停用
         return isEnabled() && isValid();
     }
 

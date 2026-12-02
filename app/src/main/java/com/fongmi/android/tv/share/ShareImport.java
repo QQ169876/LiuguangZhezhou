@@ -57,7 +57,8 @@ public class ShareImport {
                     .setTitle("导入设置 · 风险确认")
                     .setMessage("这份分享码来自其他设备，包含：" + payload.summary()
                             + "\n\n导入会改写本机同名的设置与账号参数，播放记录、收藏会与本机数据合并或覆盖。"
-                            + "含 WebDAV / MoonTV 参数时会先暂停同步，确认参数无误后再手动开启。"
+                            + "含 WebDAV / 影视站参数时会先暂停同步，确认参数无误后再手动开启。"
+                            + "WebDAV 同步标识与影视站账号密码始终保留本机自己的，不会被分享码改写。"
                             + "只导入你信任的来源，导入后可在设置里逐项改回来。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("继续", (d, w) -> chooseMode(host, payload))
@@ -132,16 +133,15 @@ public class ShareImport {
             WebDavSetting.putUrl(dav.optString("url"));
             WebDavSetting.putUser(dav.optString("user"));
             WebDavSetting.putPass(dav.optString("pass"));
-            WebDavSetting.putFolder(dav.optString("folder", WebDavSetting.getFolder()));
+            // 老分享码可能带 folder（同步标识），一律忽略：本机分组身份不接别人的
             WebDavSetting.putAuthMode(dav.optInt("authMode", WebDavSetting.AUTH_KEY));
             // 只落盘不启用同步：跟局域网推送一致，确认参数无误后再由用户手动开
             WebDavSetting.putEnabled(false);
         }
         JSONObject moon = payload.root.optJSONObject("moon");
         if (moon != null) {
+            // 只接站点网址：老分享码可能带 user/pass，忽略，本机账号原样保留
             MoonSetting.putUrl(moon.optString("url"));
-            MoonSetting.putUser(moon.optString("user"));
-            MoonSetting.putPass(moon.optString("pass"));
             MoonSetting.putEnabled(false);
         }
         JSONObject cookies = payload.root.optJSONObject("cookies");

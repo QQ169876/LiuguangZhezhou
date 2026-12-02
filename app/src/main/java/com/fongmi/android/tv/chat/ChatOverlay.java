@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.chat;
 
+import com.fongmi.android.tv.setting.LowSpec;
 import android.app.Activity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -35,6 +36,7 @@ public class ChatOverlay {
 
     /** 任意页面 onResume 时调用；切换页面会重建浮层，避免挂在已销毁的窗口上 */
     public void attach(Activity activity) {
+        if (!LowSpec.chat()) return;
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         if (host != null && host.get() == activity && view != null && view.getParent() != null) return;
         detach();
@@ -76,12 +78,16 @@ public class ChatOverlay {
 
     /** 收到消息时调用（可从任意线程）；交流页前台时不弹，5 秒自动收起 */
     public void show(String text) {
+        if (!LowSpec.chat()) return;
         if (!ChatConfig.overlayOnPlay()) return;
         final String body = text == null ? "" : text.length() > 40 ? text.substring(0, 40) : text;
         App.post(() -> {
             try {
                 Activity top = App.activity();
-                if (top instanceof ChatActivity) return;
+                // 与提示音 / 系统通知共用前台计数：交流页或交流设置页在前台时不弹浮层
+                if (ChatActivity.isChatPageShowing()
+                        || top instanceof ChatActivity
+                        || top instanceof com.fongmi.android.tv.chat.ChatSettingActivity) return;
                 if (view == null || view.getParent() == null) {
                     if (top != null) attach(top);
                 }

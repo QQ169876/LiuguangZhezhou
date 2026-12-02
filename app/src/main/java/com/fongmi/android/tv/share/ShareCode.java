@@ -45,6 +45,11 @@ import javax.crypto.spec.SecretKeySpec;
  * 本机独有键（WebDavData.localOnly：同步账号、代理、调试标记、交流昵称/设备 ID…）、
  * 源地址 Prefers、ai_ 系列、chat_ 系列一律不进通用设置，各自走专项字段且都排除身份信息。
  * 点播/直播源地址只有用户主动勾了「点播/直播」才带（与局域网推送口径一致）。
+ *
+ * 另有两项按马先生 2026-12-02 要求绝不出本机：
+ *  - WebDAV 的「同步标识」(webdav_folder)：哪几台设备互相同步的分组锚点，别人套用会把两家数据混在一起；
+ *  - 影视站(MoonTV)的账号密码：账号决定「谁的数据」，分享出去两台设备会顶同一个账号。
+ * 本机这两项在导入时一律保持原值，任何码/推送都不覆盖。
  */
 public class ShareCode {
 
@@ -139,7 +144,7 @@ public class ShareCode {
             dav.put("url", WebDavSetting.getUrl());
             dav.put("user", WebDavSetting.getUser());
             dav.put("pass", WebDavSetting.getPass());
-            dav.put("folder", WebDavSetting.getFolder());
+            // 同步标识（folder）是本机身份，不进分享码：对方保留自己那一组，避免两边数据混在一起
             dav.put("authMode", WebDavSetting.getAuthMode());
             root.put("webdav", dav);
         }
@@ -149,9 +154,8 @@ public class ShareCode {
         }
         if (keys.contains(Push.MOON)) {
             JSONObject moon = new JSONObject();
+            // 只带站点网址：账号密码决定「谁的数据」，不外带，导入方本机账号原样保留
             moon.put("url", MoonSetting.getUrl());
-            moon.put("user", MoonSetting.getUser());
-            moon.put("pass", MoonSetting.getPass());
             root.put("moon", moon);
         }
         if (keys.contains(Push.CHAT)) {
@@ -279,12 +283,12 @@ public class ShareCode {
                     case Push.LIVE -> names.add("直播源");
                     case Push.PREF -> names.add("系统设置");
                     case Push.AI -> names.add("大模型设置");
-                    case Push.WEBDAV -> names.add("WebDAV 参数");
+                    case Push.WEBDAV -> names.add("WebDAV 参数（不含同步标识）");
                     case Push.COOKIE -> names.add("网盘登录态");
                     case Push.HISTORY -> names.add("播放记录");
                     case Push.KEEP -> names.add("收藏");
                     case Push.STAR -> names.add("演员关注");
-                    case Push.MOON -> names.add("MoonTV 参数");
+                    case Push.MOON -> names.add("影视站网址（不含账号密码）");
                     case Push.CHAT -> names.add("交流设置");
                     default -> {
                     }

@@ -345,7 +345,8 @@
     <string name="webdav_user">Username</string>
     <string name="webdav_pass">Password / Key</string>
     <string name="webdav_folder">Sync ID</string>
-    <string name="webdav_folder_tip">Devices with the same ID sync together (default: okmove)</string>
+    <string name="webdav_folder_tip">Devices with the same ID sync together (default: okmove). Leave it empty and sync stays disabled.</string>
+    <string name="webdav_folder_required">Sync ID is empty. Fill it in before enabling sync.</string>
     <string name="webdav_enable">Enable sync</string>
     <string name="webdav_auto">Sync on change</string>
     <string name="webdav_cookie">Sync scan-login cookies</string>
@@ -865,4 +866,12 @@
         <item>Auto</item>
     </string-array>
     <string name="setting_cast">Multi-device sync</string>
+    <string name="setting_low_spec">Low-spec mode</string>
+    <string name="setting_low_spec_hint">Disables chat, sync and AI by default; each item below can be enabled separately. Turn the main switch off to restore everything.</string>
+    <string name="low_spec_blocked">This feature is disabled by Low-spec mode</string>
+    <string name="low_spec_chat">Chat</string>
+    <string name="low_spec_sync">Data sync</string>
+    <string name="low_spec_ai">AI models</string>
+    <string name="low_spec_enable">Enabled</string>
+    <string name="low_spec_disable">Disabled</string>
 </resources>

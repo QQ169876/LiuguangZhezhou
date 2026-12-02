@@ -10,12 +10,14 @@ import java.util.Iterator;
  * 交流功能配置。pepper 与房间号派生用；服务器地址可从设置页修改。
  * 所有键集中在此，避免散落。
  *
- * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」以外的设置
- * （服务器/频道/浮层/消息通知/提示音/全屏播放静音/自动播放语音/全屏播放时自动播放语音/未读提醒开关）
+ * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」以外的设置
+ * （服务器/已加入频道列表/浮层/消息通知/提示音/全屏播放静音/自动播放语音/全屏观影不自动播放语音/未读提醒开关）
  * 都存在 Prefers。局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat），
  * WebDAV 同步走全量 Prefers；两条路径都不带昵称 —— 昵称是每台设备自己的身份，同步过去会多台顶同一个名字、
- * 消息分不清谁发的。改一台的服务器/频道能同步到别的设备（ChatClient.checkSettings 负责落地后重连生效）。
- * 未读计数是每台设备各自的提醒状态，不参与同步。
+ * 消息分不清谁发的。改一台的服务器/频道列表能同步到别的设备（ChatClient.checkSettings 负责落地后重连生效）。
+ * 「当前所在频道」是每台设备各自的浏览状态：曾随全量 Prefers 同步，被云端旧值覆盖后
+ * 重新进入交流页就丢掉最后频道（马先生 2026-12-02 反馈），现归入本机独有，
+ * 永不上传、永不被同步/推送/备份恢复覆盖；未读计数同理。
  * 对话记录在独立 chat.db、附件在 cache/chat 文件，二者从不进 Prefers/Backup，永不参与同步。
  */
 public class ChatConfig {
@@ -31,7 +33,11 @@ public class ChatConfig {
     private static final String KEY_OVERLAY = "chat_overlay_on_play";
     private static final String KEY_NOTIFY = "chat_notify_on_play";
     private static final String KEY_AUTO_PLAY_VOICE = "chat_auto_play_voice";
-    private static final String KEY_AUTO_PLAY_VOICE_FULLSCREEN = "chat_auto_play_voice_fullscreen";
+    /** 全屏观影时不自动播放语音消息：总开关的例外项，默认开。语义为负向，故换新键，见下方迁移说明。 */
+    private static final String KEY_NO_AUTO_VOICE_FULLSCREEN = "chat_no_auto_voice_fullscreen";
+    /** 废弃：旧版「全屏播放时自动播放语音」是正向开关（true=全屏自动播），与本版例外项语义相反。
+     *  只用于本机一次性升级迁移；绝不导出到同步包，也绝不接收外部带进来的同名值。 */
+    private static final String KEY_LEGACY_AUTO_VOICE_FULLSCREEN = "chat_auto_play_voice_fullscreen";
     private static final String KEY_TONE = "chat_msg_tone";
     private static final String KEY_MUTE_FULLSCREEN = "chat_mute_fullscreen";
     private static final String KEY_BADGE = "chat_unread_badge";
@@ -122,7 +128,13 @@ public class ChatConfig {
         Prefers.put(KEY_NOTIFY, value);
     }
 
-    /** 平时（非全屏播放画面）自动播放语音：默认关。开时浏览界面收到别人的新语音自动播放。属交流设置，参与同步。 */
+    /**
+     * 「自动播放语音消息」总开关：打开后，在任何状态下收到别人的新语音都自动播放
+     * （交流页前台 / 交流页后台 / 首页 / 播放页非全屏 / APP 后台都算，不受「交流页前台静默」那条链路影响）。
+     * 默认关，与旧版「平时自动播放语音」默认关一致，升级后行为不突变。手动点开语音消息不受任何开关限制。
+     * 这是「总闸」，noAutoVoiceFullscreen() 是它在全屏观影这一个场景上的例外，两者不是并列关系。
+     * 属交流设置，参与同步。
+     */
     public static boolean autoPlayVoice() {
         return Prefers.getBoolean(KEY_AUTO_PLAY_VOICE, false);
     }
@@ -132,21 +144,57 @@ public class ChatConfig {
     }
 
     /**
-     * 全屏播放时自动播放语音：默认关，与 autoPlayVoice 相互独立，分别控制「看片全屏时」和「平时」两个场景。
-     * 两个都关时全场景都不自动播，避免语音突然打断观影；手动点开语音消息不受这两个开关限制。
-     * 属交流设置，参与同步。
+     * 「全屏观影时不自动播放语音消息」：默认开。它是 autoPlayVoice() 总开关的例外，不是第三个并列的场景开关：
+     * 只有总开关已打开、且当前确实在全屏观影时，才把自动播放挡掉，避免语音突然盖住影片声音。
+     * 总开关关时本项无意义（设置页会置灰）；本项关掉后，总开关就是字面意义的「任何状态都自动播」。
+     * 与 muteFullscreen() 各管各的：那个只静新消息提示音，这个决定语音消息内容要不要自动播，
+     * 系统通知 / 浮层 / 未读角标也不受这两项影响。手动点开语音消息永远可播。属交流设置，参与同步。
+     *
+     * 旧版 chat_auto_play_voice_fullscreen 是正向开关（true=全屏自动播），与这里语义完全相反，
+     * 不能沿用同一个键，否则老用户和同步包里的旧 true 会被读成反意。首次读取做一次性迁移并写入新键，
+     * 之后 contains(新键) 为真，局域网同步 / 设置分享码 / WebDAV 带进来的旧值都不会再覆盖用户设置。
      */
-    public static boolean autoPlayVoiceFullscreen() {
-        return Prefers.getBoolean(KEY_AUTO_PLAY_VOICE_FULLSCREEN, false);
+    public static boolean noAutoVoiceFullscreen() {
+        migrateNoAutoVoiceFullscreen();
+        return Prefers.getBoolean(KEY_NO_AUTO_VOICE_FULLSCREEN, true);
     }
 
-    public static void autoPlayVoiceFullscreen(boolean value) {
-        Prefers.put(KEY_AUTO_PLAY_VOICE_FULLSCREEN, value);
+    public static void noAutoVoiceFullscreen(boolean value) {
+        Prefers.put(KEY_NO_AUTO_VOICE_FULLSCREEN, value);
+    }
+
+    private static void migrateNoAutoVoiceFullscreen() {
+        if (Prefers.getPrefers().contains(KEY_NO_AUTO_VOICE_FULLSCREEN)) return;
+        // 旧版明确开过「全屏播放时自动播放语音」→ 用户要全屏也播 → 新版应为「不豁免」(false)。
+        // 没开过或旧值 false → 默认保护观影 (true)，与旧版默认「全屏不自动播」一致。
+        boolean legacyFull = Prefers.getBoolean(KEY_LEGACY_AUTO_VOICE_FULLSCREEN, false);
+        Prefers.put(KEY_NO_AUTO_VOICE_FULLSCREEN, !legacyFull);
+        // 迁移完就把废弃键从本机删干净：否则 WebDAV「云端整库覆盖」把新键清掉后，
+        // 下次读取又会拿残留的旧值重新迁移一遍，把用户后来改过的开关悄悄顶回去。
+        Prefers.remove(KEY_LEGACY_AUTO_VOICE_FULLSCREEN);
+    }
+
+    /**
+     * 收到新语音消息时是否自动播放 —— 全 APP 唯一判定入口，避免两个开关在多处各判各的、越改越打架。
+     *
+     * 优先级（总闸优先于例外）：
+     *   总开关 关                          → 任何状态都不自动播（例外项此时无意义）
+     *   总开关 开 + 例外 关                → 任何状态都自动播
+     *   总开关 开 + 例外 开 + 全屏观影     → 不自动播
+     *   总开关 开 + 例外 开 + 非全屏观影   → 自动播
+     *
+     * @param inFullscreenPlayback 由 ChatClient.inFullscreenPlayback() 判定后传入，
+     *                             与「全屏播放时新消息静音」共用同一套全屏状态，不另起一套判定。
+     */
+    public static boolean shouldAutoPlayVoice(boolean inFullscreenPlayback) {
+        if (!autoPlayVoice()) return false;
+        return !(inFullscreenPlayback && noAutoVoiceFullscreen());
     }
 
     /**
      * 新消息提示音：默认开。只在交流页没显示时才响（ChatClient.notifyGlobal 控制），
-     * 交流页打开时自动静音。音源是本地合成的「光光」短电子音，不依赖系统提示音。参与同步。
+     * 交流页打开时自动静音。音源是马先生选定的「光光·温柔」，已解码为内置 PCM WAV，
+     * 不依赖系统提示音。参与同步。
      */
     public static boolean msgTone() {
         return Prefers.getBoolean(KEY_TONE, true);
@@ -157,8 +205,9 @@ public class ChatConfig {
     }
 
     /**
-     * 全屏播放时新消息静音：默认开。看片全屏收到新消息时不响「光光」提示音，
-     * 但不影响通知横幅 / 浮层 / 未读角标，也不影响手动点开语音或「全屏播放时自动播放语音」开关。
+     * 全屏播放时新消息静音：默认开。看片全屏收到新消息时不响提示音，
+     * 但不影响通知横幅 / 浮层 / 未读角标，也不影响语音消息是否自动播放
+     * （那由 autoPlayVoice() + noAutoVoiceFullscreen() 两个开关决定），更不影响手动点开语音。
      * 与 msgTone 是两层：总开关关了全场景都不响；总开关开时，全屏播放再由这一项单独静音。参与同步。
      */
     public static boolean muteFullscreen() {
@@ -193,20 +242,36 @@ public class ChatConfig {
     }
 
     /**
-     * 本机独有的三类键，绝不参与任何跨设备同步（局域网推送 / WebDAV / 本地备份还原）：
+     * 本机独有的四类键，绝不参与任何跨设备同步（局域网推送 / WebDAV / 本地备份还原）：
      * ① chat_device 设备唯一 ID：每台设备各自生成，同步了会多台共用同一身份（消息归属串号）；
      * ② chat_nick 昵称：每台设备各自显示的名字，同步了会多台顶同一个名字、消息分不清谁发的；
-     * ③ chat_unread 首页未读提醒：每台设备各自收到消息、各自查看，同步会互相清掉对方的红点。
+     * ③ chat_unread 首页未读提醒：每台设备各自收到消息、各自查看，同步会互相清掉对方的红点；
+     * ④ chat_channel 当前所在频道：每台设备各自的浏览状态（这台手机想待在 A、电视想待在 B）。
+     *    曾随全量 Prefers 同步，局域网推送 / 设置分享码 / WebDAV 落地会把云端旧值写回本机，
+     *    刚切换的频道被顶回去，重新进入交流页就"不保持最后频道号"（马先生 2026-12-02）。
+     *    「已加入频道列表」chat_channels 仍照常同步，新设备照样能看到并由下拉列表一键切过去。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
-        return KEY_DEVICE.equals(key) || KEY_NICK.equals(key) || KEY_UNREAD.equals(key);
+        return KEY_DEVICE.equals(key) || KEY_NICK.equals(key) || KEY_UNREAD.equals(key) || KEY_CHANNEL.equals(key);
     }
 
     /**
-     * 「交流设置」专项同步导出：服务器 / 当前频道 / 频道列表 / 各开关，按当前生效值逐项写出
+     * 已废弃且语义反转的键：旧版「全屏播放时自动播放语音」是正向开关（true=全屏自动播），
+     * 新版「全屏观影时不自动播放语音」是负向例外（true=全屏不自动播）。同一份 true 会被读成完全相反的行为，
+     * 所以旧版同步包 / 设置分享码 / 局域网推送里带进来的旧键一律不收；本机升级迁移单独走
+     * migrateNoAutoVoiceFullscreen()，不依赖外部输入。
+     */
+    public static boolean isDeprecatedChatKey(String key) {
+        return KEY_LEGACY_AUTO_VOICE_FULLSCREEN.equals(key);
+    }
+
+    /**
+     * 「交流设置」专项同步导出：服务器 / 频道列表 / 各开关，按当前生效值逐项写出
      * （没改过的项也带上默认值，这样推过去是完整对齐，而不是「只推存过的键」）。
      * 昵称 / 设备 ID / 未读计数由 isLocalOnlyKey 排除，任何情况下都不进同步包。
+     * KEY_CHANNEL 仍带出，但只作「新设备初始频道」：接收端已经选过频道时一律不采纳
+     * （见 applySyncPrefers），保证已有设备永远保持自己最后所在频道。
      * 局域网推送与后面的「设置分享码」共用这一份。
      */
     public static String syncPrefersJson() {
@@ -218,7 +283,7 @@ public class ChatConfig {
             object.put(KEY_OVERLAY, overlayOnPlay());
             object.put(KEY_NOTIFY, notifyOnPlay());
             object.put(KEY_AUTO_PLAY_VOICE, autoPlayVoice());
-            object.put(KEY_AUTO_PLAY_VOICE_FULLSCREEN, autoPlayVoiceFullscreen());
+            object.put(KEY_NO_AUTO_VOICE_FULLSCREEN, noAutoVoiceFullscreen());
             object.put(KEY_TONE, msgTone());
             object.put(KEY_MUTE_FULLSCREEN, muteFullscreen());
             object.put(KEY_BADGE, badgeEnabled());
@@ -230,6 +295,9 @@ public class ChatConfig {
     /**
      * 「交流设置」专项同步落地：只认 chat_ 前缀、且非本机独有的键，按原始类型写回。
      * 哪怕对端是老版本、或分享码里被人塞了 chat_nick，也一律不收，保证昵称永远留在本机。
+     * chat_channel 特殊：本机已经选过频道时一律不覆盖（否则局域网推送 / 设置分享码 /
+     * WebDAV 同步会把刚切好的频道顶回云端旧值）；只有本机从未选过频道时，才把对方
+     * 带来的频道当初始频道收下 —— 这样「设置分享码」仍能给新设备带一个可直接用的频道。
      */
     public static void applySyncPrefers(String json) {
         if (json == null || json.isEmpty()) return;
@@ -238,9 +306,19 @@ public class ChatConfig {
             Iterator<String> keys = object.keys();
             while (keys.hasNext()) {
                 String key = keys.next();
-                if (key == null || !key.startsWith("chat_") || isLocalOnlyKey(key)) continue;
+                if (key == null || !key.startsWith("chat_")) continue;
+                if (isDeprecatedChatKey(key)) continue; // 旧版反向语义的键，一律不收
                 Object value = object.get(key);
-                if (value instanceof String || value instanceof Boolean || value instanceof Number) Prefers.put(key, value);
+                if (!(value instanceof String || value instanceof Boolean || value instanceof Number)) continue;
+                if (KEY_CHANNEL.equals(key)) {
+                    if (!channel().isEmpty()) continue;
+                    String name = value.toString().trim();
+                    if (!ChatCrypto.validChannel(name)) continue;
+                    channel(name); // 同时补进「已加入频道」列表，下拉切换里能直接看到
+                    continue;
+                }
+                if (isLocalOnlyKey(key)) continue;
+                Prefers.put(key, value);
             }
         } catch (Exception ignored) {
         }

@@ -29,6 +29,7 @@ import com.fongmi.android.tv.server.impl.Process;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.setting.AiSetting;
 import com.fongmi.android.tv.setting.Setting;
+import com.fongmi.android.tv.setting.LowSpec;
 import com.fongmi.android.tv.utils.CookieStore;
 import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.GhRoute;
@@ -67,6 +68,7 @@ public class Action implements Process {
     }
 
     private void doJob(String param, Map<String, String> params) {
+        if (blocked(param)) return; // 低配置：按「同步 / 交流 / 大模型」分项拒收推送
         switch (param) {
             case "file" -> onFile(params);
             case "push" -> onPush(params);
@@ -92,6 +94,17 @@ public class Action implements Process {
         }
     }
 
+    /** 低配置模式下按分项拒收：同步类归数据同步、chat 归交流、ai 归大模型；投屏 / 播放控制不受影响 */
+    private static boolean blocked(String param) {
+        if (!LowSpec.isOn()) return false;
+        return switch (param) {
+            case "sync", "webdav", "cookie", "spider", "moontv", "merge", "sharecode" -> !LowSpec.sync();
+            case "chat" -> !LowSpec.chat();
+            case "ai", "aimodels" -> !LowSpec.sync() || !LowSpec.ai();
+            default -> false;
+        };
+    }
+
     private void onFile(Map<String, String> params) {
         String path = params.get("path");
         if (TextUtils.isEmpty(path)) return;
@@ -115,14 +128,16 @@ public class Action implements Process {
     /**
      * 局域网 / 网页提交的 WebDAV 参数只落盘，不启用也不自动同步，
      * 确认地址、目录、账号无误后由本机「启用同步」开关手动开跑，避免一提交就把两边数据合并污染。
+     * 「同步标识」是本机分组身份：局域网推送不带它，只有网页辅助录入本机自己填的才落地；
+     * 字段缺失时绝不能 putFolder(null)，否则会把本机标识清空、同步变成不设防。
      */
     private void onWebDav(Map<String, String> params) {
         String url = params.get("url");
         if (TextUtils.isEmpty(url)) return;
         WebDavSetting.putUrl(url);
-        WebDavSetting.putUser(params.get("user"));
-        WebDavSetting.putPass(params.get("pass"));
-        WebDavSetting.putFolder(params.get("folder"));
+        if (params.containsKey("user")) WebDavSetting.putUser(params.get("user"));
+        if (params.containsKey("pass")) WebDavSetting.putPass(params.get("pass"));
+        if (params.containsKey("folder")) WebDavSetting.putFolder(params.get("folder"));
         // 网页传了登录方式才改；老页面没这个字段时保留本机原来的设置
         String authMode = params.get("authMode");
         if (authMode != null && !authMode.trim().isEmpty()) {
@@ -138,14 +153,15 @@ public class Action implements Process {
 
     /**
      * 局域网 / 网页提交过来的影视站配置只落盘，不启用也不同步。
-     * 留给本机修改同步标识和账号的余地，确认无误后由「启用同步」开关手动开跑。
+     * 账号密码不外带：局域网推送只给站点网址，本机账号原样保留（字段存在才落地，网页自己填的仍然能改）；
+     * 确认无误后再由「启用同步」开关手动开跑。
      */
     private void onMoonTV(Map<String, String> params) {
         String url = params.get("url");
         if (TextUtils.isEmpty(url)) return;
         MoonSetting.putUrl(url);
-        MoonSetting.putUser(params.get("user"));
-        MoonSetting.putPass(params.get("pass"));
+        if (params.containsKey("user")) MoonSetting.putUser(params.get("user"));
+        if (params.containsKey("pass")) MoonSetting.putPass(params.get("pass"));
         MoonSetting.putEnabled(false);
         MoonApi.reset();
         App.post(() -> Notify.show(R.string.moontv_lan_saved));

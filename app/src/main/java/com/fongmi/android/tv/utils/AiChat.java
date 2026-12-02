@@ -2,6 +2,7 @@ package com.fongmi.android.tv.utils;
 
 import com.fongmi.android.tv.bean.AiModel;
 import com.fongmi.android.tv.setting.AiSetting;
+import com.fongmi.android.tv.setting.LowSpec;
 import com.github.catvod.net.interceptor.FailoverInterceptor;
 
 import org.json.JSONArray;
@@ -61,6 +62,7 @@ public class AiChat {
      * 抠完还剩什么就发什么；整句都是违禁词的直接拒发，一个字节都不外发，上层当「没问」。
      */
     public static String chat(String system, String user) throws Exception {
+        if (!LowSpec.ai()) throw new IOException("Low-spec mode: AI disabled");
         String safe = user == null ? "" : AiGuard.scrub(user);
         if (safe.isEmpty()) { // 抠光了＝整句都是违禁词：拒答，不外发
             DebugLog.d("AiChat", "整句都是违禁词，拒发大模型");

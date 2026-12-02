@@ -5,6 +5,7 @@ import android.util.Log;
 import androidx.media3.common.C;
 
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.setting.LowSpec;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.Constant;
 import com.github.catvod.utils.Prefers;
@@ -70,7 +71,13 @@ public class MoonSync {
     }
 
     public static void boot() {
+        if (!LowSpec.sync()) return;
         post(20);
+    }
+
+    /** 低配置模式：取消排队中的自动同步任务 */
+    public static synchronized void shutdown() {
+        cancel();
     }
 
     /**
@@ -78,6 +85,7 @@ public class MoonSync {
      * 同步过程中自己写库不会再触发，避免来回打转。
      */
     public static void touch() {
+        if (!LowSpec.sync()) return;
         // 没开影视站同步：本机播放记录完全走原有的、基于点播源的逻辑，
         // 连同步状态都不碰（普通用户存/删一条记录不该惊动同步）。
         if (!MoonSetting.isSyncable()) return;
@@ -90,6 +98,7 @@ public class MoonSync {
     }
 
     private static synchronized void post(long delaySeconds) {
+        if (!LowSpec.sync()) { cancel(); return; }
         cancel();
         if (!MoonSetting.isSyncable() || !MoonSetting.isAuto()) return;
         if (MoonSetting.isSwitch()) return; // 目标换过还没选方向，先不动数据
@@ -102,6 +111,7 @@ public class MoonSync {
     }
 
     private static void silent() {
+        if (!LowSpec.sync()) return;
         if (!MoonSetting.isSyncable() || !MoonSetting.isAuto()) return;
         if (System.currentTimeMillis() - MoonSetting.getLast() < TimeUnit.MINUTES.toMillis(2)) {
             post(60); // 刚同步过，改到一分钟后补一次，别把这次的改动丢掉
@@ -238,6 +248,7 @@ public class MoonSync {
 
     /** 退出应用时调一次，把这次的改动带上去 */
     public static void exit() {
+        if (!LowSpec.sync()) return;
         if (!MoonSetting.isSyncable() || !MoonSetting.isAuto()) return;
         if (MoonSetting.isSwitch()) return; // 目标换过还没选方向，退出时也别动数据
         Task.execute(() -> {
@@ -258,6 +269,7 @@ public class MoonSync {
     }
 
     private static void notify(Listener listener, Action action) {
+        if (!LowSpec.sync()) { done(listener, false, ResUtil.getString(R.string.low_spec_blocked)); return; }
         if (!busy.compareAndSet(false, true)) {
             done(listener, false, ResUtil.getString(R.string.moontv_busy));
             return;

@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.ui.activity;
 
+import com.fongmi.android.tv.setting.LowSpec;
 import android.annotation.SuppressLint;
 import android.app.SearchManager;
 import android.content.Intent;
@@ -90,6 +91,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private ActivityHomeBinding mBinding;
     private ArrayObjectAdapter mHistoryAdapter;
     private ArrayObjectAdapter mFuncAdapter;
+    private String lowSpecState = "";
     private ArrayObjectAdapter mAdapter;
     private HistoryPresenter mPresenter;
     private SiteViewModel mViewModel;
@@ -289,8 +291,9 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         if (LiveConfig.hasUrl()) items.add(Func.create(R.string.home_live));
         items.add(Func.create(R.string.home_search));
         items.add(Func.create(R.string.home_keep));
-        items.add(Func.create(R.string.home_push));
-        items.add(Func.create(R.string.home_chat));
+        lowSpecState = LowSpec.state();
+        if (LowSpec.sync()) items.add(Func.create(R.string.home_push));
+        if (LowSpec.chat()) items.add(Func.create(R.string.home_chat));
         if (MusicActivity.enabled()) items.add(Func.create(R.string.home_music));
         // 广播 / 多机同步两个入口已撤（2026-11-01 马先生：不想整了）
         // items.add(Func.create(R.string.home_receive));
@@ -424,10 +427,14 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         if (item.getResId() == R.string.home_vod) VodActivity.start(this, mResult);
         else if (item.getResId() == R.string.home_live) LiveActivity.start(this);
         else if (item.getResId() == R.string.home_keep) KeepActivity.start(this);
-        else if (item.getResId() == R.string.home_push) PushActivity.start(this);
-        else if (item.getResId() == R.string.home_search) SearchActivity.start(this);
-        else if (item.getResId() == R.string.home_chat) com.fongmi.android.tv.chat.ChatActivity.start(this);
-        else if (item.getResId() == R.string.home_music) MusicActivity.start(this);
+        else if (item.getResId() == R.string.home_push) {
+            if (!LowSpec.sync()) LowSpec.block(this);
+            else PushActivity.start(this);
+        } else if (item.getResId() == R.string.home_search) SearchActivity.start(this);
+        else if (item.getResId() == R.string.home_chat) {
+            if (!LowSpec.chat()) LowSpec.block(this);
+            else com.fongmi.android.tv.chat.ChatActivity.start(this);
+        } else if (item.getResId() == R.string.home_music) MusicActivity.start(this);
         // （home_receive / home_cast 两个菜单项已不进列表，这两个分支自然到不了）
         // else if (item.getResId() == R.string.home_receive) ReceiveActivity.start(this);
         // else if (item.getResId() == R.string.home_cast) CastMenu.show(this);
@@ -501,6 +508,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         } catch (Throwable ignored) {
         }
         mClock.start();
+        if (!LowSpec.state().equals(lowSpecState)) setFunc(); // 低配置分项变过：重建功能卡片
         refreshChatBadge(); // 从交流页返回时未读已被清零，重绑功能卡片把红点抹掉
         // 回到首页兜底重查一遍最近观看：同步/推送改库时页面多半在后台（设置页、对话框底下），
         // 事件万一没接住，这里再补一刀，省得非得重进 App 才见着新数据

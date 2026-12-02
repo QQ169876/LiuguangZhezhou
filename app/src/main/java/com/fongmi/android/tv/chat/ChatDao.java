@@ -19,6 +19,14 @@ public interface ChatDao {
     @Query("SELECT * FROM chat_message WHERE room = :room ORDER BY seq DESC LIMIT :limit OFFSET :offset")
     List<ChatMessage> list(String room, int limit, int offset);
 
+    /** 首屏用：按时间取最近一页（含本地自发、尚未拿到服务端 seq 的消息），页面再反转成升序 */
+    @Query("SELECT * FROM chat_message WHERE room = :room ORDER BY ts DESC, seq DESC, id DESC LIMIT :limit")
+    List<ChatMessage> latest(String room, int limit);
+
+    /** 自己发的消息收到 ack 后补上服务端 seq/ts，让本地占位与服务端历史彻底对齐、不再重复 */
+    @Query("UPDATE chat_message SET seq = :seq, ts = :ts WHERE id = :id")
+    void bindSeq(String id, long seq, long ts);
+
     @Query("SELECT * FROM chat_message WHERE id = :id")
     ChatMessage find(String id);
 

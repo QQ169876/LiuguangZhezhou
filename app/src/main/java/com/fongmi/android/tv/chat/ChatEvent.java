@@ -16,6 +16,12 @@ public class ChatEvent {
     private List<ChatMessage> items;
     private boolean more;
     private boolean sync;
+    /** 本次 history 对应请求发出的 before 游标：0=首屏 / 重连补拉，>0=翻页加载更早，
+     *  -1=无法与 pendingPulls 配对（断线清空队列后的过期回包或服务端主动推送），这类只做增量合并、不动分页游标 */
+    private long before = -1;
+    /** ack 带回的服务端序号 / 时间戳，用于把本地占位消息对齐到服务端时间线 */
+    private long seq;
+    private long ts;
 
     public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD }
 
@@ -46,19 +52,23 @@ public class ChatEvent {
         EventBus.getDefault().post(e);
     }
 
-    /** sync=true 表示这是连接恢复后的后台补拉，不是用户手动翻页 */
-    public static void history(String room, List<ChatMessage> items, boolean more, boolean sync) {
+    /** sync=true 表示这是连接恢复后的后台补拉；before 为请求游标，页面据此判断该批数据该合并还是该翻页 */
+    public static void history(String room, List<ChatMessage> items, boolean more, boolean sync, long before) {
         ChatEvent e = new ChatEvent(Type.HISTORY);
         e.room = room;
         e.items = items;
         e.more = more;
         e.sync = sync;
+        e.before = before;
         EventBus.getDefault().post(e);
     }
 
-    public static void ack(String id) {
+    /** ack 带回服务端 seq/ts，页面据此把本地占位消息对齐到服务端时间线（盒子时钟常常不准） */
+    public static void ack(String id, long seq, long ts) {
         ChatEvent e = new ChatEvent(Type.ACK);
         e.id = id;
+        e.seq = seq;
+        e.ts = ts;
         EventBus.getDefault().post(e);
     }
 
@@ -79,6 +89,14 @@ public class ChatEvent {
 
     public String getId() {
         return id;
+    }
+
+    public long getSeq() {
+        return seq;
+    }
+
+    public long getTs() {
+        return ts;
     }
 
     public String getCode() {
@@ -103,5 +121,10 @@ public class ChatEvent {
 
     public boolean isSync() {
         return sync;
+    }
+
+    /** 该批 history 对应的请求游标；-1 表示无法与请求配对（旧响应或服务端主动推送） */
+    public long getBefore() {
+        return before;
     }
 }

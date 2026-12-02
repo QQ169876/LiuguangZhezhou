@@ -169,15 +169,23 @@ public class WebDavData {
      * debug_：调试流水账是本机排查用的（debug_up_len 是这台设备流水账传到哪了的标记），别同步到全家设备
      * config_ 系列是本机正在用的源地址（config_0=点播源 config_1=直播源 config_2=壁纸，
      * config_cache_url_0/1 是源内容缓存的 URL 标记）——不传不收不合不落库，每台设备各配各的源。
- * chat_device / chat_nick / chat_unread 由 ChatConfig.isLocalOnlyKey 归到本机独有：
- * 设备 ID 与昵称是「这台设备是谁」，同步过去会多台设备共用同一身份、顶同一个名字；未读计数是各自提醒状态。
- * 昵称按马先生 2026-12-02 要求也不参与任何同步，局域网里另有独立的「交流设置」勾选项专门推其余设置。
- * 其余 chat_* 交流设置（服务器/频道/各功能开关）随 WebDAV 全量 Prefers 照常同步。
- * 交流的对话记录在独立 chat.db、附件在 cache/chat，都不进 Prefers/Backup，天然不参与同步。
+     * chat_device / chat_nick / chat_unread / chat_channel 由 ChatConfig.isLocalOnlyKey 归到本机独有：
+     * 设备 ID 与昵称是「这台设备是谁」，同步过去会多台设备共用同一身份、顶同一个名字；未读计数是各自提醒状态；
+     * chat_channel 是「这台设备当前停在哪个频道」——马先生 2026-12-02 反馈重新进入交流页不保持最后频道号，
+     * 根因就是它随全量 Prefers 同步被云端旧值覆盖，现改为本机独有、不传不收不合不落库。
+     * 昵称按马先生 2026-12-02 要求也不参与任何同步，局域网里另有独立的「交流设置」勾选项专门推其余设置。
+     * chat_auto_play_voice_fullscreen 是已废弃且语义反转的旧键（旧版 true=全屏自动播，
+     * 新版 chat_no_auto_voice_fullscreen true=全屏不自动播），由 ChatConfig.isDeprecatedChatKey 归到此类：
+     * WebDAV 全量 Prefers / 局域网 Backup 合并包 / 本地备份恢复这几条不走 applySyncPrefers 的路径
+     * 一律不传不收，否则同一个 true 会被新旧版本读成完全相反的行为。本机升级迁移单独读旧值，不依赖外部输入。
+     * 其余 chat_* 交流设置（服务器/已加入频道列表/各功能开关）随 WebDAV 全量 Prefers 照常同步。
+     * 交流的对话记录在独立 chat.db、附件在 cache/chat，都不进 Prefers/Backup，天然不参与同步。
      */
     public static boolean localOnly(String key) {
         if (key == null) return true;
         if (com.fongmi.android.tv.chat.ChatConfig.isLocalOnlyKey(key)) return true;
+        if (com.fongmi.android.tv.chat.ChatConfig.isDeprecatedChatKey(key)) return true; // 废弃且语义反转的旧键，不传不收
+        if (key.startsWith("low_spec")) return true; // 低配置主开关与三个分项都是本机性能设置，绝不参与同步
         return key.startsWith("webdav_") || key.startsWith("moontv_") || key.startsWith("owner_") || key.startsWith("route") || key.startsWith("mpv_blocked") || key.startsWith("hwdec_") || key.startsWith("debug_");
     }
 

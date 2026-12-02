@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.share;
 
+import com.fongmi.android.tv.setting.LowSpec;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -53,6 +54,7 @@ import java.util.List;
 public class ShareActivity extends AppCompatActivity {
 
     public static void start(Activity activity) {
+        if (!LowSpec.sync()) { LowSpec.block(activity); return; }
         activity.startActivity(new Intent(activity, ShareActivity.class));
     }
 
@@ -117,7 +119,7 @@ public class ShareActivity extends AppCompatActivity {
         });
 
         addTitle("设置分享码", tv);
-        addTip("参照局域网同步的勾选项挑内容，生成一串加密分享码。对方扫码、粘贴到浏览器辅助录入页，或在交流频道里点开卡片即可导入。昵称、设备 ID、同步账号等本机身份不会出现在分享码里。", tv);
+        addTip("参照局域网同步的勾选项挑内容，生成一串加密分享码。对方扫码、粘贴到浏览器辅助录入页，或在交流频道里点开卡片即可导入。昵称、设备 ID、同步账号等本机身份不会出现在分享码里；WebDAV 参数不含「同步标识」，影视站参数不含账号密码，这两项导入后仍保留本机自己的。", tv);
 
         addButton("分享本机设置", v -> chooseItems());
         addButton("导入设置", v -> chooseImport());

@@ -68,8 +68,11 @@ public class Notify {
     public static void showChat(String title, String text) {
         if (!granted()) return;
         try {
+            android.content.Intent open = new android.content.Intent(App.get(), com.fongmi.android.tv.chat.ChatActivity.class);
+            // 与交流页图标 / 浮层同一套规则：把已有页面提到前台复用，不再叠一个旧列表出来
+            open.addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
             android.app.PendingIntent pi = android.app.PendingIntent.getActivity(App.get(), CHAT_ID,
-                    new android.content.Intent(App.get(), com.fongmi.android.tv.chat.ChatActivity.class),
+                    open,
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
             androidx.core.app.NotificationCompat.Builder b = new androidx.core.app.NotificationCompat.Builder(App.get(), CHAT)
                     .setSmallIcon(R.drawable.ic_notification)
@@ -88,7 +91,22 @@ public class Notify {
     }
 
     /**
-     * 「光光」提示音：本地电声合成的两声短促上扬电子音（res/raw/chat_guangguang.wav），
+     * 撤销通知栏里挂着的交流消息：和微信点进会话一样，打开交流页就算「已经看到了」。
+     * 系统通知和提示音目的一致，都只在用户不在交流界面时用于提醒看新消息，
+     * 人已经在交流页了，旧提醒就没有继续占着通知栏的必要。只清交流这一条，不动其它通知。
+     */
+    public static void cancelChat() {
+        try {
+            NotificationManagerCompat.from(App.get()).cancel(CHAT_ID);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 「光光·温柔」提示音（马先生 2026-12-02 选定，音源 光光_A_温柔.m4a）：
+     * 已解码为重采样后的 res/raw/chat_guangguang.wav（22050Hz / 单声道 / 16bit PCM，
+     * 约 0.65 秒、峰值 41.8%FS，电平与旧音持平）。保留 WAV 格式是为了让 SoundPool
+     * 在老盒子 / TV 上稳定可播，不引入系统 AAC 解码差异；原 m4a 只在制作时用，不进包。
      * 不依赖系统短信/通知提示音（盒子/电视上系统提示音常常是静音或没有）。
      * 用 SoundPool 自己播，而不是塞进通知渠道：渠道声音创建后不可改，且会和这里双响。
      * 响不响完全由 ChatClient.notifyGlobal 判断（交流页前台不调用 = 自动静音）。

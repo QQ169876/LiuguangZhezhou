@@ -124,7 +124,7 @@ public class Nano extends NanoHTTPD {
         if (url.startsWith("/webdav")) return ok(WebDavSetting.toJson());
         if (url.startsWith("/moontv")) return ok(MoonSetting.toJson());
         if (url.startsWith("/music")) return ok(MusicSetting.toJson());
-        if (url.startsWith("/ai")) return ok(AiSetting.toJson());
+        if (url.startsWith("/ai")) return ok(com.fongmi.android.tv.setting.LowSpec.ai() ? AiSetting.toJson() : "{}");
         for (Process process : process) if (process.isRequest(session, url)) return process.doResponse(session, url, files);
         return getAssets(url.substring(1));
     }

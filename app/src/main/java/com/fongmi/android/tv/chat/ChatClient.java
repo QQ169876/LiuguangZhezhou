@@ -10,13 +10,16 @@ import com.fongmi.android.tv.ui.activity.PlaybackActivity;
 import com.fongmi.android.tv.utils.DebugLog;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Util;
+import com.fongmi.android.tv.setting.LowSpec;
 
 import org.greenrobot.eventbus.EventBus;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -55,8 +58,22 @@ public class ChatClient {
     private int retry;
     /** 当前连接所依据的交流设置签名（服务器地址 + 已加入频道），用于同步落地后判断是否要重连 */
     private volatile String settingSig = "";
-    /** 后台补拉标记：服务端 history 不回显请求游标，客户端按房间记一下本次是否为补拉 */
-    private final Map<String, Boolean> syncPulls = new HashMap<>();
+    /**
+     * 每个房间按发出顺序记录待回包的 pull 请求（WebSocket 单连接保序，服务端顺序处理）。
+     * 以前只用一个 boolean 标记「本房间是否有补拉」，多个请求（首屏 / 翻页 / 重连补拉）同时在飞时
+     * 会互相顶掉，导致某一批历史被误当成首屏整表替换，看起来就是「对话内容回滚」。
+     */
+    private static final class PullReq {
+        final long before;
+        final boolean sync;
+
+        PullReq(long before, boolean sync) {
+            this.before = before;
+            this.sync = sync;
+        }
+    }
+
+    private final Map<String, Deque<PullReq>> pendingPulls = new HashMap<>();
     private final Runnable reconnect = () -> {
         if (running) connect();
     };
@@ -78,6 +95,7 @@ public class ChatClient {
     }
 
     public void start() {
+        if (!LowSpec.chat()) return;
         if (running && ws != null) return;
         running = true;
         connect();
@@ -88,6 +106,7 @@ public class ChatClient {
      * 已连接则只检查设置是否变化（幂等，不会反复断线）。
      */
     public void ensureConnected() {
+        if (!LowSpec.chat()) return;
         if (!running) running = true;
         if (ws == null) {
             main.removeCallbacks(reconnect);
@@ -100,6 +119,9 @@ public class ChatClient {
     public void stop() {
         running = false;
         main.removeCallbacks(reconnect);
+        synchronized (pendingPulls) {
+            pendingPulls.clear();
+        }
         if (ws != null) {
             ws.close(1000, "bye");
             ws = null;
@@ -107,6 +129,7 @@ public class ChatClient {
     }
 
     public void restart() {
+        if (!LowSpec.chat()) { stop(); return; }
         stop();
         start();
     }
@@ -133,12 +156,14 @@ public class ChatClient {
      * 频道列表变化也要重连 —— joinRooms 只在 onOpen 时执行。
      */
     public void checkSettings() {
+        if (!LowSpec.chat()) return;
         String now = currentSig();
         if (!running || now.equals(settingSig)) return;
         restart();
     }
 
     private void connect() {
+        if (!LowSpec.chat()) { running = false; return; }
         String target = ChatConfig.wsUrl();
         if (target.isEmpty()) return;
         url = target;
@@ -180,11 +205,16 @@ public class ChatClient {
      * 这一步补齐断连期间漏掉的记录（落库 REPLACE 去重，页面在前台会同步刷新）。
      */
     public void refreshAll() {
+        if (!LowSpec.chat()) return;
         for (String ch : joinedChannels()) pull(ch, 0, true);
     }
 
     private void scheduleReconnect() {
         ws = null;
+        // 断线期间发出的 pull 永远等不到回包，清掉待配对队列，避免重连后新旧响应错位
+        synchronized (pendingPulls) {
+            pendingPulls.clear();
+        }
         ChatEvent.disconnected();
         if (!running) return;
         main.removeCallbacks(reconnect);
@@ -210,6 +240,7 @@ public class ChatClient {
     }
 
     public void join(String channel) {
+        if (!LowSpec.chat()) return;
         ChatConfig.addChannel(channel);
         try {
             JSONObject o = new JSONObject();
@@ -223,6 +254,7 @@ public class ChatClient {
     }
 
     public void leave(String channel) {
+        if (!LowSpec.chat()) return;
         ChatConfig.removeChannel(channel);
         try {
             JSONObject o = new JSONObject();
@@ -239,10 +271,21 @@ public class ChatClient {
     }
 
     private void pull(String channel, long before, boolean sync) {
+        // 未连接时不入队也不发帧：否则请求会永远等不到回包，占住配对队列把后续响应对错。
+        // 连接建立后 onOpen 会 refreshAll() 补拉，本地库首屏也能立即显示，不依赖这一次请求。
+        if (!LowSpec.chat() || ws == null) return;
         try {
             String room = ChatCrypto.room(channel);
-            if (sync) synchronized (syncPulls) {
-                syncPulls.put(room, Boolean.TRUE);
+            // 先记请求再发帧；WS 单连接保序，history 回包按 FIFO 精确还原本次的 before / sync
+            synchronized (pendingPulls) {
+                Deque<PullReq> q = pendingPulls.get(room);
+                if (q == null) {
+                    q = new ArrayDeque<>();
+                    pendingPulls.put(room, q);
+                }
+                q.addLast(new PullReq(before, sync));
+                // 异常情况下别无限堆积（断线时回调会清空）
+                while (q.size() > 16) q.removeFirst();
             }
             JSONObject o = new JSONObject();
             o.put("t", "pull");
@@ -254,13 +297,14 @@ public class ChatClient {
         }
     }
 
-    /** 发送文字/分享卡片。payload 为 JSON 字符串，整体加密 */
-    public void sendMessage(String channel, String kind, String payload, ChatLimits.FileInfo file) {
+    /** 发送文字/分享卡片。payload 为 JSON 字符串，整体加密；id 与本地占位消息共用，避免历史回包重复显示 */
+    public void sendMessage(String channel, String kind, String payload, ChatLimits.FileInfo file, String id) {
+        if (!LowSpec.chat()) return;
         try {
             JSONObject o = new JSONObject();
             o.put("t", "msg");
             o.put("room", ChatCrypto.room(channel));
-            o.put("id", UUID.randomUUID().toString().replace("-", ""));
+            o.put("id", TextUtils.isEmpty(id) ? UUID.randomUUID().toString().replace("-", "") : id);
             o.put("kind", kind);
             o.put("ct", ChatCrypto.encrypt(channel, payload));
             if (file != null) {
@@ -299,7 +343,18 @@ public class ChatClient {
             } else if ("msg".equals(t)) {
                 onRemote(o.optJSONObject("msg"));
             } else if ("ack".equals(t)) {
-                ChatEvent.ack(o.optString("id"));
+                String id = o.optString("id");
+                long seq = o.optLong("seq");
+                long ts = o.optLong("ts");
+                // 自己发的消息：本地占位落库时没有服务端 seq，收到 ack 补上，
+                // 之后历史回包按同 id 合并就不会再多出一条（马先生 2026-12-02 内容回滚修复）
+                if (!TextUtils.isEmpty(id) && seq > 0) {
+                    try {
+                        ChatDatabase.get().dao().bindSeq(id, seq, ts);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                ChatEvent.ack(id, seq, ts);
             } else if ("history".equals(t)) {
                 onHistory(o);
             } else if ("error".equals(t)) {
@@ -324,37 +379,68 @@ public class ChatClient {
         ChatEvent.message(m);
         // 全局即时提醒：不依赖任何页面订阅 EventBus，像微信一样在任何界面都能看到
         App.post(() -> notifyGlobal(m));
-        // 自动播放语音分场景：平时（交流页 / 首页等）用原开关，全屏播放画面用「全屏播放时」开关。
-        // 两个开关相互独立、默认都关，老用户升级后行为不变；手动点开语音不受限制。
-        boolean full = inFullscreenPlayback();
-        boolean allow = full ? ChatConfig.autoPlayVoiceFullscreen() : ChatConfig.autoPlayVoice();
-        if (allow && "voice".equals(m.kind)) {
-            DebugLog.d("Chat", "自动播放语音（" + (full ? "全屏播放" : "平时") + "）id=" + m.id);
-            ChatVoicePlayer.get().play(m);
+        // 自动播放语音：一个「总闸 + 例外」的两级结构，判定统一收在 ChatConfig.shouldAutoPlayVoice()，
+        // 不再在这里按场景二选一，避免两个开关在多个调用点各判各的。
+        // 总开关 = 任何状态下都自动播放（交流页前台 / 后台、首页、播放页非全屏、APP 后台都算，
+        // 与 notifyGlobal 的前台静默是两条独立链路，不因为「人在交流页」就不播）；
+        // 例外开关只在「总开关已开 + 当前确实全屏观影」时把自动播放挡掉，避免语音盖住影片声音。
+        // 手动点开语音消息走 ChatActivity.playVoice → ChatVoicePlayer.play，永远不受这两个开关限制。
+        if ("voice".equals(m.kind)) {
+            boolean full = inFullscreenPlayback();
+            if (ChatConfig.shouldAutoPlayVoice(full)) {
+                DebugLog.d("Chat", "自动播放语音（" + (full ? "全屏观影但例外未生效" : "非全屏观影") + "）id=" + m.id);
+                ChatVoicePlayer.get().play(m);
+            } else {
+                DebugLog.d("Chat", "跳过自动播放语音：总开关关" + (full ? " 或全屏观影例外生效" : "") + " id=" + m.id);
+            }
         }
     }
 
+    private static volatile boolean lastFull;
+    private static volatile long lastFullAt;
+
     /**
-     * 是否正处于「全屏播放画面」：前台必须是播放页（PlaybackActivity 子类，TV/手机的点播、直播、投屏都算），
+     * 是否正处于「全屏观影」：前台必须是播放页（PlaybackActivity 子类，TV/手机的点播、直播、投屏都算），
      * 且窗口处于全屏。TV 端 Util.isFullscreen 恒为 true（电视本来就是全屏看片）；
-     * 手机端只有播放器真正进全屏（hideSystemUI 加了 FLAG_FULLSCREEN）才算，竖屏详情页仍归「平时」。
+     * 手机端只有播放器真正进全屏（hideSystemUI 加了 FLAG_FULLSCREEN）才算，竖屏详情页仍归「非全屏」。
+     * 全 APP 只此一处判定，被两条链路共用：① notifyGlobal 的「全屏播放时新消息静音」（只静提示音）；
+     * ② shouldAutoPlayVoice 的「全屏观影时不自动播放语音消息」（只挡语音内容自动播）。
+     * 共用同一状态，两个设置才不会出现「一个认为在全屏、另一个认为没在」的错位。
+     *
+     * App.activity() 在 A.onPause → B.onResume 的切页空窗期会短暂为 null，直接返回 false 会把
+     * 正在全屏观影误判成「非全屏」，导致语音突然自动播出去打断影片。这里沿用 1.5 秒内最近一次
+     * 有效判定；真正退到后台（activity 长期为 null）时自然过期，按「非全屏观影」处理，
+     * 符合总开关「任何状态都自动播」的语义 —— 用户不在看片，语音照常自动播。
      */
     private static boolean inFullscreenPlayback() {
         Activity top = App.activity();
-        return top instanceof PlaybackActivity && Util.isFullscreen(top);
+        if (top != null) {
+            lastFull = top instanceof PlaybackActivity && Util.isFullscreen(top);
+            lastFullAt = android.os.SystemClock.elapsedRealtime();
+            return lastFull;
+        }
+        return android.os.SystemClock.elapsedRealtime() - lastFullAt < 1500 && lastFull;
     }
 
     /**
-     * 微信式提醒：交流页在前台时完全静默（不响铃、不弹通知、不弹浮层、不计未读）；
+     * 微信式提醒：交流页在前台时完全静默（不响铃、不弹系统通知、不弹浮层、不计未读）。
+     * 系统通知和提示音是同一个目的——只在用户不在交流界面时提醒他看新消息，
+     * 所以两者共用这一道前台判断，人已经在这儿了就一个都不发，不做成两套逻辑。
      * 交流页在后台或压根没打开时，才响提示音 + 弹系统通知。
      * 另有「全屏播放时新消息静音」（默认开）：看片全屏时只静掉提示音，通知横幅 / 浮层 / 未读角标照常，
-     * 既不打断观影也不漏消息。新消息在任何页面即时可见；交流页本身会实时追加列表，不再重复弹浮层打扰。
+     * 既不打断观影也不漏消息。它只管提示音这一条链路；语音消息内容要不要自动播放，是 onMessage 里
+     * ChatConfig.shouldAutoPlayVoice() 另判的（总开关 + 全屏观影例外），两者共用 inFullscreenPlayback()
+     * 这个全屏状态，但互不牵连 —— 关掉提示音不等于不自动播语音，打开语音自动播也不等于提示音会响。
+     * 新消息在任何页面即时可见；交流页本身会实时追加列表，不再重复弹浮层打扰。
      */
     private void notifyGlobal(ChatMessage m) {
         try {
             Activity top = App.activity();
-            // 交流页和交流设置页都算「交流界面在前台」，一律静默
-            if (top instanceof ChatActivity || top instanceof ChatSettingActivity) return;
+            // 交流页 / 交流设置页在前台一律静默。以前只认 App.activity()，页面切换窗口期它为 null，
+            // 会漏出提示音和通知；现在优先用前台计数，instanceof 作兜底。
+            if (ChatActivity.isChatPageShowing()
+                    || top instanceof ChatActivity
+                    || top instanceof ChatSettingActivity) return;
             // 首页交流图标未读角标：只要不在交流页，收到实时消息就累计（与浮层/通知开关无关，
             // 仅作提醒，不要求逐条已读）。自己发的消息服务端不回传，不会误计。
             ChatConfig.addUnread();
@@ -387,6 +473,12 @@ public class ChatClient {
 
     private void onHistory(JSONObject o) {
         String room = o.optString("room");
+        // 无论房间是否还在本机频道列表，都要消费掉对应请求，避免队列残留把后续回包对错
+        PullReq req;
+        synchronized (pendingPulls) {
+            Deque<PullReq> q = pendingPulls.get(room);
+            req = q == null ? null : q.pollFirst();
+        }
         String channel = channelOfRoom(room);
         if (channel == null) return;
         JSONArray items = o.optJSONArray("items");
@@ -398,11 +490,11 @@ public class ChatClient {
             }
         }
         if (!list.isEmpty()) ChatDatabase.get().dao().insert(list);
-        boolean sync;
-        synchronized (syncPulls) {
-            sync = syncPulls.remove(room) != null;
-        }
-        ChatEvent.history(room, list, o.optBoolean("hasMore"), sync);
+        // 服务端 history 不回显 before，按房间 FIFO 还原请求（WS 单连接保序）。
+        // 取不到说明是过期/意外响应，一律当成增量合并，绝不整表替换，避免把当前列表打回旧一页。
+        boolean sync = req != null && req.sync;
+        long before = req == null ? -1 : req.before;
+        ChatEvent.history(room, list, o.optBoolean("hasMore"), sync, before);
     }
 
     private ChatMessage toMessage(JSONObject j, String channel) {
@@ -451,6 +543,7 @@ public class ChatClient {
 
     /** 下载附件到指定文件，返回是否成功 */
     public boolean download(final String channel, final String fileId, final File dest) {
+        if (!LowSpec.chat()) return false;
         try {
             String u = ChatConfig.httpBase() + "/down?room=" + ChatCrypto.room(channel) + "&id=" + fileId;
             Request req = new Request.Builder().url(u).build();
@@ -488,6 +581,7 @@ public class ChatClient {
 
     public UploadResult uploadChecked(final String channel, final ChatLimits.FileInfo file, final byte[] cipherBytes) {
         UploadResult result = new UploadResult();
+        if (!LowSpec.chat()) { result.ok = false; result.code = "LOW_SPEC"; return result; }
         try {
             String u = ChatConfig.httpBase() + "/up?room=" + ChatCrypto.room(channel)
                     + "&id=" + file.id + "&name=" + java.net.URLEncoder.encode(file.name, "UTF-8")

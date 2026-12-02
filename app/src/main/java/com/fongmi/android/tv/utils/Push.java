@@ -13,6 +13,7 @@ import com.fongmi.android.tv.bean.Star;
 import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.moontv.MoonSetting;
 import com.fongmi.android.tv.setting.AiSetting;
+import com.fongmi.android.tv.setting.LowSpec;
 import com.fongmi.android.tv.webdav.WebDavSetting;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Prefers;
@@ -112,6 +113,7 @@ public class Push {
 
     /** 按勾选的内容逐项推送，某一项失败不影响其它项 */
     public static void run(String host, List<String> keys) throws Exception {
+        if (!LowSpec.sync()) throw new Exception("Low-spec mode: sync disabled");
         List<String> data = new ArrayList<>();
         Throwable error = null;
         int count = 0;
@@ -169,7 +171,9 @@ public class Push {
         body.add("url", WebDavSetting.getUrl());
         body.add("user", WebDavSetting.getUser());
         body.add("pass", WebDavSetting.getPass());
-        body.add("folder", WebDavSetting.getFolder());
+        // 「同步标识」(folder) 不推：哪几台设备互相同步是每台设备自己的身份，
+        // 推过去会让对面跟我们落到同一分组，两边的记录、收藏混在一起（马先生 2026-12-02）。
+        // 接收端也不再接受这个字段，网页辅助录入页本机自己填的才生效。
         // 登录方式也得一起推：对面是老包会忽略这个参数；是新包就能原样还原
         // 「密钥 / 用户名密码 / 无需登录」，否则推过去还按密钥登录处理。
         body.add("authMode", String.valueOf(WebDavSetting.getAuthMode()));
@@ -201,9 +205,9 @@ public class Push {
     public static boolean moontv(String host) throws Exception {
         if (TextUtils.isEmpty(MoonSetting.getUrl())) return false;
         FormBody.Builder body = new FormBody.Builder();
+        // 影视站只推网址：账号决定「谁的数据」，推过去两台设备会顶同一个账号、数据混在一起。
+        // 接收端保留本机已填的账号，确认后再手动启用同步。
         body.add("url", MoonSetting.getUrl());
-        body.add("user", MoonSetting.getUser());
-        body.add("pass", MoonSetting.getPass());
         post(host, "moontv", body.build());
         return true;
     }
@@ -259,6 +263,7 @@ public class Push {
             String key = entry.getKey();
             // ai_ 系列只走上面的「大模型」专项推送（按条合并）：塞在系统设置里会整块覆盖对面的增删改
             if (key == null || key.startsWith("webdav_") || key.startsWith("moontv_") || key.startsWith("ai_")) continue;
+            if (key.startsWith("low_spec")) continue; // 低配置主开关与分项都是本机性能设置，不推给别人
             if (key.equals(HOST)) continue;
             // 交流设置（chat_*）已拆成独立的「交流设置」勾选项，走 chat(host) 专项 action，
             // 不再夹带在「系统设置」里 —— 否则勾系统设置就会把昵称一起推过去，且两边重复推。

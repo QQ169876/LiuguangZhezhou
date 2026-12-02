@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 视频缩略图中央的播放角标：半透明圆角底 + 白色三角 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp"
+    android:height="40dp"
+    android:viewportWidth="40"
+    android:viewportHeight="40">
+    <path
+        android:fillColor="#99000000"
+        android:pathData="M12,3 L28,3 Q37,3 37,12 L37,28 Q37,37 28,37 L12,37 Q3,37 3,28 L3,12 Q3,3 12,3 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M16,12 L16,28 L29,20 Z" />
+</vector>

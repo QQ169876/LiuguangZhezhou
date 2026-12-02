@@ -59,6 +59,7 @@ public class AiSetting {
     public static final String KEY_INSIDER = "ai_insider";
 
     public static boolean isEnabled() {
+        if (!LowSpec.ai()) return false; // 低配置「大模型」分项停用；本机开关值原样保留
         // 总开关默认关：用户没去设置里亲手打开之前，任何数据都不发给大模型
         return Prefers.getBoolean("ai_judge", false);
     }
@@ -72,6 +73,7 @@ public class AiSetting {
      * 没录模型、录的不全（缺地址/Key/模型名）→ false，调用方一律走本地，不报错。
      */
     public static boolean ready() {
+        if (!LowSpec.ai()) return false;
         return isEnabled() && !channels().isEmpty();
     }
 

@@ -56,9 +56,29 @@ public class WebDavSetting {
         Prefers.put("webdav_pass", pass == null ? "" : pass.trim());
     }
 
+    /**
+     * 同步标识：老用户没填过就回落到默认分组 okmove（拼同步文件地址要用，不能为空）。
+     * 界面回显和「能不能启用同步」另看 getFolderRaw() / hasFolder()，别把这个兜底值当成用户真的填了。
+     */
     public static String getFolder() {
-        String folder = Prefers.getString("webdav_folder").trim();
+        String folder = getFolderRaw();
         return folder.isEmpty() ? "okmove" : folder;
+    }
+
+    /** 用户实际填的同步标识（不带 okmove 兜底）；从没保存过返回空串 */
+    public static String getFolderRaw() {
+        return Prefers.getString("webdav_folder").trim();
+    }
+
+    /**
+     * 同步标识能不能拿来开同步（马先生 2026-12-02）：
+     *  - 从没保存过这个键（老用户、或扫码只导入了网址）→ 按默认 okmove 算，合法，老行为不变；
+     *  - 键在但被清空 → 用户主动留空，判定无效：双向同步一律不启用。
+     * 同步标识是「哪几台设备互相同步」的分组锚点，空着跑双向合并会把不同来源的数据混在一起。
+     */
+    public static boolean hasFolder() {
+        if (!Prefers.getPrefers().contains("webdav_folder")) return true;
+        return !getFolderRaw().isEmpty();
     }
 
     public static void putFolder(String folder) {
@@ -121,8 +141,9 @@ public class WebDavSetting {
         return object.toString();
     }
 
+    /** 地址 + 同步标识都得有：标识被清空时不许跑同步（含手动双向同步、上传、下载与自动同步） */
     public static boolean isValid() {
-        return !getUrl().isEmpty();
+        return !getUrl().isEmpty() && hasFolder();
     }
 
     /**
@@ -136,6 +157,7 @@ public class WebDavSetting {
     }
 
     public static boolean isSyncable() {
+        if (com.fongmi.android.tv.setting.LowSpec.sync()) return false; // 低配置：WebDAV 同步整条链停用
         return isEnabled() && isValid();
     }
 

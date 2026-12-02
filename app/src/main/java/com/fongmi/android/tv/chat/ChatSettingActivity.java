@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.chat;
 
+import com.fongmi.android.tv.setting.LowSpec;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
@@ -33,6 +34,7 @@ import java.util.List;
 public class ChatSettingActivity extends AppCompatActivity {
 
     public static void start(Activity activity) {
+        if (!LowSpec.chat()) { LowSpec.block(activity); return; }
         activity.startActivity(new Intent(activity, ChatSettingActivity.class));
     }
 
@@ -44,14 +46,36 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox toneBox;
     private CheckBox muteFullBox;
     private CheckBox autoVoiceBox;
-    private CheckBox autoVoiceFullBox;
+    private CheckBox noVoiceFullBox;
+    private TextView voiceHint;
     private CheckBox badgeBox;
     private final List<View> focusables = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (!LowSpec.chat()) { finish(); return; }
         setContentView(buildUI());
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        // 设置页也算「交流界面在前台」：与聊天页共用计数，切换时不会出现静默空档
+        ChatActivity.enterChatPage();
+    }
+
+    @Override
+    protected void onStop() {
+        ChatActivity.leaveChatPage();
+        super.onStop();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 进交流设置同样撤掉通知栏里的交流提醒，和打开聊天页保持一致
+        com.fongmi.android.tv.utils.Notify.cancelChat();
     }
 
     private View buildUI() {
@@ -76,7 +100,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         root.addView(title, titleLp);
 
         TextView tip = new TextView(this);
-        tip.setText("服务器、昵称、频道、消息通知、提示音、自动播放语音都集中在此设置。对话记录与附件仅存本机，不参与局域网 / WebDAV 同步。");
+        tip.setText("服务器、昵称、频道、消息通知、提示音、自动播放语音及其全屏观影例外都集中在此设置。对话记录与附件仅存本机，不参与局域网 / WebDAV 同步。");
         tip.setTextColor(0xFFAAAAAA);
         tip.setTextSize(tv ? 15 : 13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-2, -2);
@@ -105,12 +129,14 @@ public class ChatSettingActivity extends AppCompatActivity {
         toneBox = addCheck(root, "新消息提示音（交流页打开时自动静音）", ChatConfig.msgTone());
         muteFullBox = addCheck(root, "全屏播放时新消息静音", ChatConfig.muteFullscreen());
         overlayBox = addCheck(root, "播放时显示交流浮层", ChatConfig.overlayOnPlay());
-        addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。提示音为「光光」短电子音，不依赖系统提示音。全屏看片时默认只静音，通知横幅仍可见，不影响手动点开语音。");
+        addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。提示音为内置短音，不依赖系统提示音。「全屏播放时新消息静音」只静提示音，不管通知横幅 / 浮层 / 未读角标，也不决定语音消息要不要自动播放（那由下面「自动播放语音消息」单独控制），两者互不影响。");
 
         addSection(root, "自动播放语音设置");
-        autoVoiceBox = addCheck(root, "平时自动播放语音（浏览界面收到新语音时）", ChatConfig.autoPlayVoice());
-        autoVoiceFullBox = addCheck(root, "全屏播放时自动播放语音", ChatConfig.autoPlayVoiceFullscreen());
-        addHint(root, "两项分别控制「平时」和「看片全屏时」，互不影响；默认都关闭，避免语音打断观影。手动点开语音不受限制。");
+        autoVoiceBox = addCheck(root, "自动播放语音消息（任何状态下）", ChatConfig.autoPlayVoice());
+        noVoiceFullBox = addCheck(root, "全屏观影时不自动播放语音消息", ChatConfig.noAutoVoiceFullscreen());
+        voiceHint = addHint(root, "");
+        // 两级开关不是并列关系：总开关关时例外项无意义，置灰并明确说明，避免用户以为勾了就生效
+        autoVoiceBox.setOnCheckedChangeListener((button, checked) -> updateVoiceHint());
 
         addSection(root, "未读提醒");
         badgeBox = addCheck(root, "首页交流图标显示未读提醒", ChatConfig.badgeEnabled());
@@ -133,6 +159,7 @@ public class ChatSettingActivity extends AppCompatActivity {
 
         if (tv) setupTvFocus(save, cancel);
         if (!tv) applyInsets(root, pad);
+        updateVoiceHint(); // 放在焦点链建好之后，让置灰项同时退出 TV 遥控器焦点
         return scroll;
     }
 
@@ -179,7 +206,7 @@ public class ChatSettingActivity extends AppCompatActivity {
     }
 
     /** 开关下方的小字说明，不进 TV 焦点链 */
-    private void addHint(LinearLayout root, String text) {
+    private TextView addHint(LinearLayout root, String text) {
         TextView v = new TextView(this);
         v.setText(text);
         v.setTextColor(0xFF888888);
@@ -187,6 +214,33 @@ public class ChatSettingActivity extends AppCompatActivity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(8);
         root.addView(v, lp);
+        return v;
+    }
+
+    /** 两级语音开关的联动说明：总闸优先于例外，总闸关时例外项置灰但保留用户勾选 */
+    private void updateVoiceHint() {
+        boolean on = autoVoiceBox.isChecked();
+        noVoiceFullBox.setEnabled(on);
+        noVoiceFullBox.setAlpha(on ? 1f : 0.45f);
+        // TV 遥控器：置灰项不该还占一个焦点位置（按上去没反应会像卡住）。
+        // 每次联动都按「当前可聚焦的项」重新串一遍上下链，禁用时跳过、重新启用时自动挂回来。
+        noVoiceFullBox.setFocusable(on);
+        noVoiceFullBox.setFocusableInTouchMode(on); // 触摸模式下也一并摘掉，避免 isFocusable 判定残留
+        if (Util.isLeanback()) rebuildTvFocus();
+        voiceHint.setText(on
+                ? "总开关已打开：任何状态下收到新语音都会自动播放（交流页内、首页、后台、非全屏播放页都算）。下面这项是唯一例外——勾上后，只有全屏观影时不自动播，避免语音盖住影片声音；不勾就是字面意义的「任何状态都播」。手动点开语音消息始终可播。"
+                : "总开关已关闭：任何状态都不会自动播放语音消息，下面这项暂不生效（会保留您的勾选，打开总开关后恢复）。手动点开语音消息始终可播。");
+    }
+
+    /** 焦点链只串「当前可聚焦」的项；置灰的例外开关从链里摘掉，重新启用后自动回到原位置 */
+    private void rebuildTvFocus() {
+        List<View> chain = new ArrayList<>();
+        for (View v : focusables) if (v.isFocusable()) chain.add(v);
+        for (int i = 0; i < chain.size(); i++) {
+            View v = chain.get(i);
+            v.setNextFocusUpId(i > 0 ? chain.get(i - 1).getId() : v.getId());
+            v.setNextFocusDownId(i < chain.size() - 1 ? chain.get(i + 1).getId() : v.getId());
+        }
     }
 
     private CheckBox addCheck(LinearLayout root, String text, boolean checked) {
@@ -239,7 +293,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         ChatConfig.overlayOnPlay(overlayBox.isChecked());
         ChatConfig.notifyOnPlay(notifyBox.isChecked());
         ChatConfig.autoPlayVoice(autoVoiceBox.isChecked());
-        ChatConfig.autoPlayVoiceFullscreen(autoVoiceFullBox.isChecked());
+        ChatConfig.noAutoVoiceFullscreen(noVoiceFullBox.isChecked());
         ChatConfig.msgTone(toneBox.isChecked());
         ChatConfig.muteFullscreen(muteFullBox.isChecked());
         ChatConfig.badgeEnabled(badgeBox.isChecked());
@@ -295,10 +349,13 @@ public class ChatSettingActivity extends AppCompatActivity {
     }
 
     private void quit(String name, boolean delete) {
+        // leave() 内部 removeChannel 会在退出当前频道时顺手清空 chat_channel，
+        // 所以要先把退出前的当前频道存下来，否则下面用 ChatConfig.channel() 判断永远不成立、显示不更新。
+        String current = ChatConfig.channel();
         ChatClient.get().leave(name);
         if (delete) ChatDatabase.get().dao().clear(ChatCrypto.room(name));
         ChatConfig.removeChannel(name);
-        if (name.equals(ChatConfig.channel())) channelView.setText("未选择频道");
+        if (name.equals(current)) channelView.setText("未选择频道");
         ChatClient.get().checkSettings();
     }
 

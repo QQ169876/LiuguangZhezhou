@@ -18,8 +18,9 @@ import java.io.FileOutputStream;
  * 语音播放器（全局单例，App 级 context，不依赖任何 Activity）。
  *
  * 两处共用这一份播放逻辑：
- *  ① 交流页点击语音消息手动播放；
- *  ② 自动播放语音：ChatClient 按场景判断，「平时」和「全屏播放时」两个开关分别决定收到新语音时是否自动播。
+ *  ① 交流页点击语音消息手动播放 —— 永远可播，不受任何自动播放开关限制；
+ *  ② 自动播放语音：ChatClient 只调 ChatConfig.shouldAutoPlayVoice() 一个入口，由
+ *     「自动播放语音消息」总开关（任何状态都播）与「全屏观影时不自动播放语音消息」例外共同决定。
  *
  * 语音附件是端到端密文：本地已缓存就直接用（本地缓存统一 7 天过期，到期由 ChatLimits.cleanExpired 删除，
  * 播放时不重复做时间判断）；本地没有才走 ChatClient.download 向服务端拉取。

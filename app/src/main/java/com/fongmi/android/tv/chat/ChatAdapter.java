@@ -1,10 +1,13 @@
 package com.fongmi.android.tv.chat;
 
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
+import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -21,8 +24,18 @@ import com.bumptech.glide.Glide;
 import com.fongmi.android.tv.R;
 
 import java.io.File;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /** 聊天消息列表适配器（纯代码 item，手机/TV 共用）。 */
 public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
@@ -35,15 +48,88 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
 
     private final List<ChatMessage> items = new ArrayList<>();
     private final OnCardClick click;
+    private final Handler main = new Handler(Looper.getMainLooper());
 
     public ChatAdapter(OnCardClick click) {
         this.click = click;
     }
 
+    /**
+     * 时间顺序：先按「是否已拿到服务端 seq」分组，组内再按 ts → seq → id。
+     * 自己刚发的消息是本地占位（seq=0、本机时钟），TV 盒子时间常常不准，若直接混按 ts 排，
+     * 会插到历史中间甚至最前面，看起来就像内容回滚。统一视为「最新」放末尾，
+     * 收到 ack 补上服务端 seq/ts 后自动归位。
+     */
+    private static final Comparator<ChatMessage> ORDER = (a, b) -> {
+        boolean pa = a.seq <= 0;
+        boolean pb = b.seq <= 0;
+        if (pa != pb) return pa ? 1 : -1;
+        int c = Long.compare(a.ts, b.ts);
+        if (c != 0) return c;
+        c = Long.compare(a.seq, b.seq);
+        if (c != 0) return c;
+        String x = a.id == null ? "" : a.id;
+        String y = b.id == null ? "" : b.id;
+        return x.compareTo(y);
+    };
+
     public void set(List<ChatMessage> list) {
         items.clear();
-        items.addAll(list);
+        if (list != null) items.addAll(list);
+        Collections.sort(items, ORDER);
         notifyDataSetChanged();
+    }
+
+    /**
+     * 增量有序合并：按 id 去重，同一条以「信息更全」的版本为准（拿到服务端 seq 的覆盖本地占位），
+     * 然后整表按时间重排。历史回包、后台补拉、本地首屏都走这里 —— 只增不减、不整表清空，
+     * 因此无论回包先后或是否重复，列表都不会「退回」到旧的那一页。
+     * 返回真正新增的条数，供调用方决定是否滚到底。
+     */
+    public int merge(List<ChatMessage> list) {
+        if (list == null || list.isEmpty()) return 0;
+        Map<String, ChatMessage> byId = new HashMap<>();
+        for (ChatMessage m : items) byId.put(m.id, m);
+        int added = 0;
+        boolean upgraded = false;
+        for (ChatMessage m : list) {
+            if (m == null || TextUtils.isEmpty(m.id)) continue;
+            ChatMessage old = byId.get(m.id);
+            if (old == null) {
+                byId.put(m.id, m);
+                added++;
+            } else if (old.seq <= 0 && m.seq > 0) {
+                // 本地占位（自己刚发的）被服务端带 seq 的同 id 版本替换；保留 mine 标记与已解密明文
+                m.mine = old.mine || m.mine;
+                if (old.plain != null && m.plain == null) m.plain = old.plain;
+                byId.put(m.id, m);
+                upgraded = true;
+            }
+        }
+        if (added == 0 && !upgraded) return 0;
+        items.clear();
+        items.addAll(byId.values());
+        Collections.sort(items, ORDER);
+        notifyDataSetChanged();
+        return added;
+    }
+
+    /**
+     * ack 到达：把本地占位消息（seq=0、本机时间）对齐到服务端 seq/ts。
+     * TV 盒子时钟常常不准，若用本机 ts 排序，刚发出的话可能插到历史中间或末尾，看起来像内容回滚。
+     */
+    public void bindSeq(String id, long seq, long ts) {
+        if (TextUtils.isEmpty(id) || seq <= 0) return;
+        for (int i = 0; i < items.size(); i++) {
+            ChatMessage m = items.get(i);
+            if (id.equals(m.id) && m.seq <= 0) {
+                m.seq = seq;
+                m.ts = ts;
+                Collections.sort(items, ORDER);
+                notifyDataSetChanged();
+                return;
+            }
+        }
     }
 
     public void add(ChatMessage m) {
@@ -54,10 +140,16 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         notifyItemInserted(items.size() - 1);
     }
 
+    /** 更早的一批插到顶部时保持当前可见位置，不整表重建导致跳动 */
     public void addTop(List<ChatMessage> list) {
-        items.addAll(0, list);
-        // 局部刷新：更早的一批插到顶部时保持当前可见位置，不整表重建导致跳动
-        notifyItemRangeInserted(0, list.size());
+        Set<String> ids = new HashSet<>();
+        for (ChatMessage x : items) ids.add(x.id);
+        List<ChatMessage> fresh = new ArrayList<>();
+        for (ChatMessage m : list) if (m != null && !ids.contains(m.id)) fresh.add(m);
+        if (fresh.isEmpty()) return;
+        items.addAll(0, fresh);
+        Collections.sort(items, ORDER);
+        notifyDataSetChanged();
     }
 
     public List<ChatMessage> items() {
@@ -76,12 +168,16 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         final ChatMessage m = items.get(pos);
         String text = m.getPlain();
         boolean mine = isMine(m, text);
-        applyAlign(h, mine);
+        boolean voice = "voice".equals(m.kind);
+        bindTime(h, pos);
+        applyAlign(h, mine, bubbleColor(m.kind, text, mine), voice);
+        // 昵称独立一行，气泡里只放消息正文（马先生 2026-12-02）
+        h.nick.setText(nickOf(text, mine));
         String display;
         if ("share".equals(m.kind)) {
             try {
                 org.json.JSONObject j = new org.json.JSONObject(text);
-                display = "[" + j.optString("nick", "") + "] 分享：" + j.optString("title", "");
+                display = "分享：" + j.optString("title", "");
             } catch (Exception e) {
                 display = "[分享]";
             }
@@ -89,23 +185,26 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             try {
                 org.json.JSONObject j = new org.json.JSONObject(text);
                 String summary = j.optString("summary", "");
-                display = "[" + j.optString("nick", "") + "] 分享了设置：" + j.optString("title", "设置分享码")
+                display = "分享了设置：" + j.optString("title", "设置分享码")
                         + (summary.isEmpty() ? "" : "（" + summary + "）") + "（点击导入）";
             } catch (Exception e) {
                 display = "[设置分享] 点击导入";
             }
-        } else if ("voice".equals(m.kind)) {
-            String fn = m.fileName == null ? "" : m.fileName;
-            String dur = fn.replaceAll("[^0-9]", "");
-            display = (mine ? "我" : "") + " [语音" + (dur.isEmpty() ? "" : " " + dur + "秒") + "] 点击播放";
+        } else if (voice) {
+            // 微信式语音条：圆角胶囊里只放「喇叭 + 时长」，气泡宽度随时长增长（72dp 起步，60 秒封顶约 168dp）
+            int dur = voiceSeconds(m, text);
+            display = dur > 0 ? dur + "\u2033" : "语音";
+            bindVoiceIcon(h, mine);
+            float density = h.itemView.getResources().getDisplayMetrics().density;
+            h.bubble.setMinimumWidth((int) ((72 + Math.min(dur, 60) * 1.6f) * density));
         } else if ("file".equals(m.kind)) {
             String fn = m.fileName == null ? "" : m.fileName;
-            display = (mine ? "我" : "") + " [" + (isImage(fn) ? "图片" : isVideo(fn) ? "视频" : "附件") + "] " + fn
-                    + (isMedia(fn) ? "（点击查看完整）" : "");
+            display = "[" + (ChatMedia.isImage(fn) ? "图片" : ChatMedia.isVideo(fn) ? "视频" : "附件") + "] " + fn
+                    + (ChatMedia.isMedia(fn) ? "（点击查看）" : "");
         } else {
             try {
                 org.json.JSONObject j = new org.json.JSONObject(text);
-                display = "[" + j.optString("nick", "") + "] " + j.optString("text", "");
+                display = j.optString("text", "");
             } catch (Exception e) {
                 display = text;
             }
@@ -126,6 +225,63 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     }
 
     /**
+     * 微信式时间分组：第一条始终显示；同一天内相邻消息间隔不足一小时不重复显示，
+     * 达到一小时或跨天时显示。时间标记独立成行并居中，不依附左右气泡。
+     */
+    private void bindTime(VH h, int pos) {
+        ChatMessage m = items.get(pos);
+        boolean show = shouldShowTime(pos);
+        h.time.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) h.time.setText(formatTime(m.ts));
+    }
+
+    private boolean shouldShowTime(int pos) {
+        if (pos <= 0) return true;
+        long prev = items.get(pos - 1).ts;
+        long curr = items.get(pos).ts;
+        if (prev <= 0 || curr <= 0) return true;
+        if (!isSameDay(prev, curr)) return true;
+        return curr - prev >= 60 * 60 * 1000L;
+    }
+
+    private static boolean isSameDay(long a, long b) {
+        Calendar ca = Calendar.getInstance();
+        Calendar cb = Calendar.getInstance();
+        ca.setTimeInMillis(a);
+        cb.setTimeInMillis(b);
+        return ca.get(Calendar.ERA) == cb.get(Calendar.ERA)
+                && ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR)
+                && ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR);
+    }
+
+    private static String formatTime(long ts) {
+        if (ts <= 0) return "";
+        String pattern = isSameDay(ts, System.currentTimeMillis())
+                ? "HH:mm" : (isSameYear(ts) ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm");
+        return new SimpleDateFormat(pattern, Locale.CHINA).format(new Date(ts));
+    }
+
+    private static boolean isSameYear(long ts) {
+        Calendar now = Calendar.getInstance();
+        Calendar then = Calendar.getInstance();
+        then.setTimeInMillis(ts);
+        return now.get(Calendar.YEAR) == then.get(Calendar.YEAR);
+    }
+
+    /** 昵称从各类消息 payload 统一取；老消息 / 解析失败时给个占位，保证「昵称行 + 正文」版式一致 */
+    private static String nickOf(String plain, boolean mine) {
+        String nick = "";
+        if (plain != null && !plain.isEmpty()) {
+            try {
+                nick = new org.json.JSONObject(plain).optString("nick", "").trim();
+            } catch (Exception ignored) {
+            }
+        }
+        if (nick.length() > 24) nick = nick.substring(0, 24) + "…";
+        return nick.isEmpty() ? (mine ? "我" : "匿名") : nick;
+    }
+
+    /**
      * 微信式左右分栏：本设备发的靠右（绿色气泡），其他用户消息靠左（深灰气泡）。
      * 本地插入的消息 mine=true；补拉/广播回来的按 payload.dev 比对本机持久化 deviceId，
      * 这样从服务端历史里拉回的自己消息也仍然靠右。
@@ -140,77 +296,196 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         }
     }
 
-    private static void applyAlign(VH h, boolean mine) {
+    private static void applyAlign(VH h, boolean mine, int color, boolean voice) {
+        // 昵称行与气泡同侧对齐：自己发的靠右，别人靠左
+        h.nick.setGravity(mine ? Gravity.END : Gravity.START);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) h.bubble.getLayoutParams();
         lp.gravity = (mine ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL;
         h.bubble.setLayoutParams(lp);
         float density = h.itemView.getResources().getDisplayMetrics().density;
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(mine ? Color.parseColor("#FF2F7A5B") : Color.parseColor("#FF3A4049"));
-        bg.setCornerRadius(12 * density);
+        bg.setColor(color);
+        // 语音做成胶囊形圆角条（微信式），其余消息保持普通圆角
+        bg.setCornerRadius((voice ? 22 : 12) * density);
         h.bubble.setBackground(bg);
         h.text.setTextColor(Color.WHITE);
+        // ViewHolder 复用：先清掉上一条语音留下的喇叭图标与最小宽度，避免串到文字/分享消息上
+        h.text.setCompoundDrawables(null, null, null, null);
+        h.bubble.setMinimumWidth(0);
         // 长文本最多占屏宽 72%，超出换行，避免气泡铺满整行
         int maxW = (int) (h.itemView.getResources().getDisplayMetrics().widthPixels * 0.72f);
         h.text.setMaxWidth(maxW);
     }
 
-    /** 媒体附件显示缩略图：本地缓存解密后交给 Glide；没有缓存时先不显示，点开时再下载 */
-    private void bindThumb(VH h, ChatMessage m) {
-        h.thumb.setVisibility(View.GONE);
-        h.thumb.setImageDrawable(null);
-        if (!"file".equals(m.kind)) return;
-        String name = m.fileName == null ? "" : m.fileName.toLowerCase();
-        if (!isImage(name) && !isVideo(name)) return;
-        File cipher = ChatLimits.file(m.fileId);
-        if (!cipher.exists() || cipher.length() <= 12) return;
-        byte[] plain;
-        try {
-            byte[] all = new byte[(int) cipher.length()];
-            java.io.FileInputStream in = new java.io.FileInputStream(cipher);
-            int n = 0, k;
-            while ((k = in.read(all, n, all.length - n)) != -1) n += k;
-            in.close();
-            plain = ChatCrypto.decryptBytes(m.channel, java.util.Arrays.copyOf(all, n));
-        } catch (Exception e) {
-            return;
-        }
-        if (plain.length == 0) return;
-        File out = new File(ChatLimits.dir(), "thumb_" + m.fileId + (isImage(name) ? ".img" : ".mp4"));
-        try {
-            java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
-            fos.write(plain);
-            fos.close();
-        } catch (Exception e) {
-            return;
-        }
-        h.thumb.setVisibility(View.VISIBLE);
-        if (isImage(name)) {
+    /** 语音条里的小喇叭：深色气泡上一律染白；自己发的图标在右、对方在左（与微信一致） */
+    private static void bindVoiceIcon(VH h, boolean mine) {
+        android.graphics.drawable.Drawable icon = androidx.core.content.ContextCompat.getDrawable(
+                h.itemView.getContext(), R.drawable.ic_chat_voice_bubble);
+        if (icon == null) return;
+        icon = icon.mutate();
+        icon.setColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_ATOP);
+        float density = h.itemView.getResources().getDisplayMetrics().density;
+        int s = (int) (18 * density);
+        icon.setBounds(0, 0, s, s);
+        if (mine) h.text.setCompoundDrawables(null, null, icon, null);
+        else h.text.setCompoundDrawables(icon, null, null, null);
+        h.text.setCompoundDrawablePadding((int) (6 * density));
+    }
+
+    /**
+     * 语音时长：优先读 payload 里的整数 sec（本版起的权威值，来自录音文件真实时长）；
+     * 历史消息 / 旧客户端没有该字段，才回退到文件名「语音X秒.m4a」抽数字兼容。
+     * 一律只保留整数秒，显示文案与气泡宽度都按这个整数算。
+     */
+    private static int voiceSeconds(ChatMessage m, String plain) {
+        if (plain != null && !plain.isEmpty()) {
             try {
-                Bitmap bm = BitmapFactory.decodeFile(out.getAbsolutePath());
-                if (bm != null) h.thumb.setImageBitmap(bm);
-                else Glide.with(h.thumb).load(out).centerCrop().into(h.thumb);
+                int sec = new org.json.JSONObject(plain).optInt("sec", 0);
+                if (sec > 0 && sec <= 600) return sec;
             } catch (Exception ignored) {
             }
+        }
+        String digits = (m.fileName == null ? "" : m.fileName).replaceAll("[^0-9]", "");
+        if (digits.isEmpty()) return 0;
+        try {
+            int v = Integer.parseInt(digits);
+            return v > 0 && v <= 600 ? v : 0;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * 气泡颜色按消息类型区分（马先生 2026-12-02）：左右位置仍表示归属，颜色只表示类型，
+     * 方便在列表里一眼找到「分享配置 / 分享影视 / 分享剧集 / 语音 / 附件」。
+     * 自己发的用同色系亮一档，保留一点归属差异。
+     */
+    private static int bubbleColor(String kind, String plain, boolean mine) {
+        int base;
+        if ("setting".equals(kind)) {
+            base = Color.parseColor("#FF6B4A8A");           // 紫：分享配置
+        } else if ("share".equals(kind)) {
+            base = isSeriesShare(plain)
+                    ? Color.parseColor("#FF2B7A78")          // 青：分享剧集
+                    : Color.parseColor("#FF8A5A2B");         // 橙：分享影视
+        } else if ("voice".equals(kind)) {
+            base = Color.parseColor("#FF2F5D8A");           // 蓝：语音
+        } else if ("file".equals(kind)) {
+            base = Color.parseColor("#FF8A3F52");           // 玫红：图片/视频/附件
         } else {
-            try {
-                Glide.with(h.thumb).asBitmap().frame(0).load(Uri.fromFile(out)).centerCrop().into(h.thumb);
-            } catch (Exception ignored) {
-            }
+            base = Color.parseColor("#FF3A4049");           // 深灰：普通文字
+        }
+        return mine ? lighten(base, 26) : base;
+    }
+
+    /** 剧集 vs 影视：分享 payload 带 type 优先；旧消息没带就按片名里的季/集/全集等特征认 */
+    private static boolean isSeriesShare(String plain) {
+        try {
+            org.json.JSONObject j = new org.json.JSONObject(plain);
+            String type = j.optString("type", "");
+            if ("series".equals(type)) return true;
+            if ("movie".equals(type)) return false;
+            String title = j.optString("title", "");
+            return title.matches(".*第[0-9一二三四五六七八九十]+[季集].*")
+                    || title.contains("全集") || title.contains("合集")
+                    || title.contains("系列") || title.contains("连续剧")
+                    || title.contains("电视剧");
+        } catch (Exception e) {
+            return false;
         }
     }
 
-    private static boolean isMedia(String name) {
-        return isImage(name) || isVideo(name);
+    private static int lighten(int color, int delta) {
+        return Color.rgb(Math.min(255, Color.red(color) + delta),
+                Math.min(255, Color.green(color) + delta),
+                Math.min(255, Color.blue(color) + delta));
     }
 
-    private static boolean isImage(String name) {
-        return name != null && (name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
-                || name.endsWith(".gif") || name.endsWith(".webp"));
+    /**
+     * 列表里的图片 / 视频缩略图。
+     * 明文缓存已在就直接显示；没有就后台下载密文 + 解密（ChatMedia.prepareAsync），
+     * 完成后只局部刷新这一条。这样自己发的、别人发的、历史里的媒体都能显示，
+     * 且不会在进入页面时一次性把整页附件全拉下来。
+     */
+    private void bindThumb(VH h, ChatMessage m) {
+        // ViewHolder 复用：先整体复位，避免上一条的缩略图 / 播放角标串到文字消息上
+        h.media.setVisibility(View.GONE);
+        h.play.setVisibility(View.GONE);
+        h.thumb.setImageDrawable(null);
+        if (!"file".equals(m.kind) || !ChatMedia.isMedia(m.fileName)) return;
+        Context ctx = h.itemView.getContext();
+        File plain = ChatMedia.plainFile(ctx, m);
+        if (plain.exists() && plain.length() > 0) {
+            showThumb(h, m, plain);
+            return;
+        }
+        if (ChatMedia.failed(m.fileId)) return; // 服务端已过期 / 下载失败，别在滚动时反复重试
+        ChatMedia.prepareAsync(ctx, m, () -> main.post(() -> {
+            int pos = h.getAdapterPosition();
+            if (pos == RecyclerView.NO_POSITION || pos >= items.size()) return;
+            ChatMessage cur = items.get(pos);
+            if (cur == m || (m.fileId != null && m.fileId.equals(cur.fileId))) notifyItemChanged(pos);
+        }));
     }
 
-    private static boolean isVideo(String name) {
-        return name != null && (name.endsWith(".mp4") || name.endsWith(".webm") || name.endsWith(".mkv"));
+    /** 按原始宽高比算出缩略图尺寸后交给 Glide；视频额外叠一个播放角标 */
+    private void showThumb(VH h, ChatMessage m, File plain) {
+        boolean video = ChatMedia.isVideo(m.fileName);
+        int[] wh;
+        if (video) {
+            // 视频原始宽高由后台 prepare() 算好缓存，主线程绝不碰 MediaMetadataRetriever
+            wh = ChatMedia.cachedSize(m.fileId);
+            if (wh == null) wh = new int[]{16, 9};
+        } else {
+            // 图片只读文件头（inJustDecodeBounds），不解码像素 —— 大图也不会卡 UI 线程
+            wh = ChatMedia.size(plain, false);
+        }
+        int[] box = fitSize(h.itemView.getResources().getDisplayMetrics(), wh[0], wh[1]);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) h.thumb.getLayoutParams();
+        lp.width = box[0];
+        lp.height = box[1];
+        h.thumb.setLayoutParams(lp);
+        h.thumb.setScaleType(video ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+        h.media.setVisibility(View.VISIBLE);
+        h.play.setVisibility(video ? View.VISIBLE : View.GONE);
+        try {
+            if (video) Glide.with(h.thumb).asBitmap().frame(0).load(Uri.fromFile(plain)).centerCrop().into(h.thumb);
+            else Glide.with(h.thumb).load(plain).fitCenter().into(h.thumb);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 「科学美观」的缩略图尺寸（马先生 2026-12-02）：始终保持原始宽高比，
+     * 最大不超过屏宽 55% / 220dp、屏高 34% / 210dp，最小不低于 88dp × 72dp，
+     * 长图、方图、宽幅视频都不会过大撑满气泡，也不会小到看不清。
+     */
+    private static int[] fitSize(DisplayMetrics dm, int w, int h) {
+        float d = dm.density;
+        int maxW = (int) Math.min(dm.widthPixels * 0.55f, 220 * d);
+        int maxH = (int) Math.min(dm.heightPixels * 0.34f, 210 * d);
+        int minW = (int) (88 * d);
+        int minH = (int) (72 * d);
+        if (w <= 0 || h <= 0) {
+            w = 4;
+            h = 3;
+        }
+        float s = Math.min(maxW / (float) w, maxH / (float) h);
+        int tw = Math.max(1, Math.round(w * s));
+        int th = Math.max(1, Math.round(h * s));
+        if (tw < minW) {
+            float k = minW / (float) tw;
+            tw = Math.round(tw * k);
+            th = Math.round(th * k);
+        }
+        if (th < minH) {
+            float k = minH / (float) th;
+            tw = Math.round(tw * k);
+            th = Math.round(th * k);
+        }
+        // 放大兜底后再夹一次上限，极窄 / 极扁的图也不会突破最大边界
+        float k = Math.min(1f, Math.min(maxW / (float) tw, maxH / (float) th));
+        return new int[]{Math.max(1, Math.round(tw * k)), Math.max(1, Math.round(th * k))};
     }
 
     @Override
@@ -219,15 +494,23 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     }
 
     static class VH extends RecyclerView.ViewHolder {
+        final TextView time;
+        final TextView nick;
         final LinearLayout bubble;
         final TextView text;
+        final FrameLayout media;
         final ImageView thumb;
+        final ImageView play;
 
         VH(View v) {
             super(v);
+            time = v.findViewById(R.id.chatTime);
+            nick = v.findViewById(R.id.chatNick);
             bubble = v.findViewById(R.id.chatBubble);
             text = v.findViewById(R.id.chatText);
+            media = v.findViewById(R.id.chatMedia);
             thumb = v.findViewById(R.id.chatThumb);
+            play = v.findViewById(R.id.chatPlay);
         }
     }
 }

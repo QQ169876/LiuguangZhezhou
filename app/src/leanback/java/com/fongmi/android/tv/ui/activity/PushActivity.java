@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.ui.activity;
 
+import com.fongmi.android.tv.setting.LowSpec;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
@@ -23,10 +24,12 @@ public class PushActivity extends BaseActivity {
     private ActivityPushBinding mBinding;
 
     public static void start(Activity activity) {
+        if (!LowSpec.sync()) { LowSpec.block(activity); return; }
         start(activity, 2);
     }
 
     public static void start(Activity activity, int tab) {
+        if (!LowSpec.sync()) { LowSpec.block(activity); return; }
         Intent intent = new Intent(activity, PushActivity.class);
         intent.putExtra("tab", tab);
         activity.startActivity(intent);

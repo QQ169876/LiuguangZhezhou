@@ -344,7 +344,8 @@
     <string name="webdav_user">账号</string>
     <string name="webdav_pass">密码 / 密钥</string>
     <string name="webdav_folder">同步标识</string>
-    <string name="webdav_folder_tip">相同标识的设备之间互相同步，默认 okmove</string>
+    <string name="webdav_folder_tip">相同标识的设备之间互相同步，默认 okmove；留空则不能启用同步</string>
+    <string name="webdav_folder_required">同步标识为空，请先填写后再启用同步</string>
     <string name="webdav_enable">启用同步</string>
     <string name="webdav_auto">数据变化时自动同步</string>
     <string name="webdav_cookie">同步扫码登录状态（Cookie）</string>
@@ -855,4 +856,12 @@
         <item>自动</item>
     </string-array>
     <string name="setting_cast">多机同步</string>
+    <string name="setting_low_spec">低配置模式</string>
+    <string name="setting_low_spec_hint">开启后默认停用交流、同步与大模型，下面三项可分别改回启用，老设备按需要减负。关闭主开关即全部恢复。</string>
+    <string name="low_spec_blocked">低配置模式已停用该功能</string>
+    <string name="low_spec_chat">交流功能</string>
+    <string name="low_spec_sync">数据同步</string>
+    <string name="low_spec_ai">大模型</string>
+    <string name="low_spec_enable">启用</string>
+    <string name="low_spec_disable">禁用</string>
 </resources>

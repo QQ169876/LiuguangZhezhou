@@ -60,7 +60,8 @@ public class WebDavDialog extends BaseAlertDialog {
         binding.url.setText(WebDavSetting.getUrl());
         binding.user.setText(WebDavSetting.getUser());
         binding.pass.setText(WebDavSetting.getPass());
-        binding.folder.setText(WebDavSetting.getFolder());
+        // 同步标识被清空时回显空，别显示兜底的 okmove，否则看不出「已经不能启用同步」
+        binding.folder.setText(WebDavSetting.hasFolder() ? WebDavSetting.getFolder() : "");
         binding.enable.setChecked(WebDavSetting.isEnabled());
         binding.auto.setChecked(WebDavSetting.isAuto());
         binding.cookie.setChecked(WebDavSetting.isCookie());
@@ -71,7 +72,7 @@ public class WebDavDialog extends BaseAlertDialog {
 
     /** 当前设置的指纹：地址/账号/密码/同步标识/登录方式 + 三个开关 */
     private String snap() {
-        return WebDavSetting.getUrl() + "|" + WebDavSetting.getUser() + "|" + WebDavSetting.getPass() + "|" + WebDavSetting.getFolder() + "|" + WebDavSetting.getAuthMode() + "|" + WebDavSetting.isEnabled() + "|" + WebDavSetting.isAuto() + "|" + WebDavSetting.isCookie();
+        return WebDavSetting.getUrl() + "|" + WebDavSetting.getUser() + "|" + WebDavSetting.getPass() + "|" + WebDavSetting.getFolderRaw() + "|" + WebDavSetting.getAuthMode() + "|" + WebDavSetting.isEnabled() + "|" + WebDavSetting.isAuto() + "|" + WebDavSetting.isCookie();
     }
 
     private boolean changed() {
@@ -94,7 +95,15 @@ public class WebDavDialog extends BaseAlertDialog {
         binding.pull.setOnClickListener(this::onPull);
         binding.qrcode.setOnClickListener(this::onQrCode);
         binding.lan.setOnClickListener(this::onLan);
-        binding.enable.setOnCheckedChangeListener((view, checked) -> save());
+        binding.enable.setOnCheckedChangeListener((view, checked) -> {
+            // 同步标识为空就不许启用同步：开关回弹并给一句准话，落盘仍保持关闭
+            if (checked && binding.folder.getText().toString().trim().isEmpty()) {
+                view.setChecked(false);
+                Notify.show(R.string.webdav_folder_required);
+                return;
+            }
+            save();
+        });
         binding.auto.setOnCheckedChangeListener((view, checked) -> save());
         binding.cookie.setOnCheckedChangeListener((view, checked) -> save());
         binding.auth.setOnCheckedChangeListener((group, checkedId) -> onAuthChanged(checkedId));
@@ -244,7 +253,8 @@ public class WebDavDialog extends BaseAlertDialog {
         WebDavSetting.putPass(binding.pass.getText().toString());
         WebDavSetting.putFolder(binding.folder.getText().toString());
         WebDavSetting.putAuthMode(currentAuthMode());
-        WebDavSetting.putEnabled(binding.enable.isChecked());
+        // 空标识一律不启用同步：不管是从开关、输入框失焦还是关对话框进来的
+        WebDavSetting.putEnabled(binding.enable.isChecked() && WebDavSetting.hasFolder());
         WebDavSetting.putAuto(binding.auto.isChecked());
         WebDavSetting.putCookie(binding.cookie.isChecked());
     }
@@ -272,6 +282,7 @@ public class WebDavDialog extends BaseAlertDialog {
 
     private void onSync(View view) {
         save();
+        if (!WebDavSetting.hasFolder()) { Notify.show(R.string.webdav_folder_required); return; }
         if (WebDavSetting.isSwitch()) {
             // 目标变过：先讲风险，确认后再选 合并/本机/云端
             FragmentActivity activity = requireActivity();
@@ -316,6 +327,7 @@ public class WebDavDialog extends BaseAlertDialog {
 
     private void onPush(View view) {
         save();
+        if (!WebDavSetting.hasFolder()) { Notify.show(R.string.webdav_folder_required); return; }
         checkSwitch();
         Notify.progress(this);
         SyncManager.push(getListener());
@@ -323,6 +335,7 @@ public class WebDavDialog extends BaseAlertDialog {
 
     private void onPull(View view) {
         save();
+        if (!WebDavSetting.hasFolder()) { Notify.show(R.string.webdav_folder_required); return; }
         checkSwitch();
         Notify.progress(this);
         SyncManager.pull(getListener());

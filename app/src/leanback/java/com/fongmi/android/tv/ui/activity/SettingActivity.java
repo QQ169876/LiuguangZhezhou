@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.ui.activity;
 
+import com.fongmi.android.tv.setting.LowSpec;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
@@ -93,6 +94,7 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         mBinding.versionText.setText(com.fongmi.android.tv.utils.Version.summary());
         setCacheText();
         setOtherText();
+        applyLowSpec();
     }
 
     private void setOtherText() {
@@ -106,6 +108,20 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         mBinding.webdavText.setText(getWebDavText());
         mBinding.moontvText.setText(getMoonTVText());
         mBinding.routeText.setText(RouteDialog.text());
+    }
+
+    /** 低配置：按三个分项分别隐藏入口；主开关关掉时整组恢复显示，播放相关一个不动 */
+    private void applyLowSpec() {
+        int chat = LowSpec.chat() ? View.VISIBLE : View.GONE;
+        int sync = LowSpec.sync() ? View.VISIBLE : View.GONE;
+        int ai = LowSpec.ai() ? View.VISIBLE : View.GONE;
+        mBinding.chatSetting.setVisibility(chat);
+        mBinding.shareSetting.setVisibility(chat);
+        mBinding.webdav.setVisibility(sync);
+        mBinding.moontv.setVisibility(sync);
+        mBinding.lanPush.setVisibility(sync);
+        mBinding.ai.setVisibility(ai);
+        mBinding.aiModel.setVisibility(ai);
     }
 
     private String getWebDavText() {
@@ -166,6 +182,12 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         mBinding.wallDefault.setOnClickListener(this::setWallDefault);
         mBinding.wallRefresh.setOnClickListener(this::setWallRefresh);
         mBinding.wallRefresh.setOnLongClickListener(this::onWallHistory);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applyLowSpec(); // 从播放设置返回时，分项开关可能刚改过
     }
 
     @Override
@@ -336,10 +358,12 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
     }
 
     private void onAiModel(View view) {
+        if (!LowSpec.ai()) { LowSpec.block(this); return; }
         com.fongmi.android.tv.ui.dialog.AiModelDialog.show(this);
     }
 
     private void setAi(View view) {
+        if (!LowSpec.ai()) { LowSpec.block(this); return; }
         AiSetting.putEnabled(!AiSetting.isEnabled());
         mBinding.aiText.setText(Setting.getSwitch(AiSetting.isEnabled()));
         mBinding.aiModelText.setText(aiModelText()); // 总开关一关，配了几条都不问了，副标题跟着变
@@ -382,10 +406,12 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
     }
 
     private void onWebDav(View view) {
+        if (!LowSpec.sync()) { LowSpec.block(this); return; }
         WebDavDialog.create().show(getActivity());
     }
 
     private void onMoonTV(View view) {
+        if (!LowSpec.sync()) { LowSpec.block(this); return; }
         MoonDialog.create().show(getActivity());
     }
 
@@ -394,6 +420,7 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
     }
 
     private void onPush(View view) {
+        if (!LowSpec.sync()) { LowSpec.block(this); return; }
         PushDialog.create().show(getActivity());
     }
 

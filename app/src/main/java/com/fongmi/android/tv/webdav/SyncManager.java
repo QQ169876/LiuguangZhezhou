@@ -16,6 +16,7 @@ import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.bean.Star;
 import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.setting.AiSetting;
+import com.fongmi.android.tv.setting.LowSpec;
 import com.fongmi.android.tv.utils.DebugLog;
 import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.impl.Callback;
@@ -98,10 +99,18 @@ public class SyncManager {
     }
 
     public static void boot() {
+        if (!LowSpec.sync()) return;
         post(15);
     }
 
+    /** 低配置模式：取消排队中的自动同步与播放期同步任务 */
+    public static synchronized void shutdown() {
+        cancel();
+        stopPlayback();
+    }
+
     public static void touch() {
+        if (!LowSpec.sync()) return;
         // 没开 WebDAV 同步：本机播放记录完全走原有的、基于点播源的逻辑，
         // 连 dirty 标记都不置（普通用户存/删记录不该惊动同步）。
         if (!WebDavSetting.isSyncable()) return;
@@ -116,6 +125,7 @@ public class SyncManager {
      * 一分钟没再跳时间就当是看完了，自己收摊。
      */
     public static synchronized void playback() {
+        if (!LowSpec.sync()) return;
         if (!playable()) return;
         playMark.set(System.currentTimeMillis());
         if (playTask != null && !playTask.isDone()) return;
@@ -150,6 +160,7 @@ public class SyncManager {
     }
 
     private static synchronized void post(long delaySeconds) {
+        if (!LowSpec.sync()) { cancel(); return; }
         if (!playable()) return;
         cancel();
         future = Task.scheduler().schedule(SyncManager::silent, delaySeconds, TimeUnit.SECONDS);
@@ -161,6 +172,7 @@ public class SyncManager {
     }
 
     private static void silent() {
+        if (!LowSpec.sync()) return;
         // 定时任务排队时还开着同步，跑起来之前用户可能已经把地址清了/关了开关：再挡一次，
         // 空配置下绝不带着空地址去建连，也不碰本机记录。
         if (!WebDavSetting.isSyncable()) return;
@@ -231,10 +243,13 @@ public class SyncManager {
      * 这里拦下来让他去设置里选一次方向：选完 putConfirm()，本闸自动放行，正常同步照旧。
      */
     private static boolean switchConfirmed(Listener listener) {
+        if (!LowSpec.sync()) { done(listener, false, ResUtil.getString(R.string.low_spec_blocked)); return false; }
         // 手动同步只认「地址填没填」：配了地址就以网络数据为准，哪怕自动同步开关没开也放行。
         // 空地址直接给一句人话提示收工，别带着空地址去建连（自动同步另有 isSyncable 把关）。
         if (!WebDavSetting.isValid()) {
-            done(listener, false, ResUtil.getString(R.string.webdav_empty));
+            // 地址没填和「同步标识被清空」要分开提示，别让后者显示成「请填写地址」
+            done(listener, false, ResUtil.getString(WebDavSetting.hasFolder()
+                    ? R.string.webdav_empty : R.string.webdav_folder_required));
             return false;
         }
         if (!WebDavSetting.isSwitch()) return true;
@@ -548,7 +563,9 @@ public class SyncManager {
     }
 
     private static void check() throws Exception {
-        if (!WebDavSetting.isValid()) throw new Exception(ResUtil.getString(R.string.webdav_empty));
+        if (!LowSpec.sync()) throw new Exception(ResUtil.getString(R.string.low_spec_blocked));
+        if (!WebDavSetting.isValid()) throw new Exception(ResUtil.getString(WebDavSetting.hasFolder()
+                ? R.string.webdav_empty : R.string.webdav_folder_required));
         // 最后一道闸：不管从哪个入口进来，没选过同步方向就不许动数据
         if (WebDavSetting.isSwitch()) throw new Exception(ResUtil.getString(R.string.webdav_switch_wait));
         WebDav.createFolders();
@@ -582,6 +599,7 @@ public class SyncManager {
      * 只合并对方推送过来的部分（不做删除），没勾选的字段保持本机原样。
      */
     public static void applyPush(Backup data) {
+        if (!LowSpec.sync()) return;
         Backup local = Backup.create();
         boolean configChanged = false;
         Map<String, History> localHistory = map(local.getHistory(), SyncManager::key);
@@ -649,6 +667,7 @@ public class SyncManager {
      * 总开关跟着走；内部标记（快捷码自己人）不推——内置通道只认本机自己的标记。
      */
     public static void applyAiPush(String json) {
+        if (!LowSpec.sync()) return;
         try {
             JSONObject object = new JSONObject(json);
             AiSetting.applyRemote(object.optString(AiSetting.KEY_MODELS, ""));
@@ -1199,6 +1218,7 @@ public class SyncManager {
      * 推完点播源/登录态要立刻在首页看到，不要让用户进出一次页面才生效。
      */
     private static void notifyDataChanged(boolean full) {
+        if (!LowSpec.sync()) return;
         App.post(() -> {
             RefreshEvent.history();
             RefreshEvent.keep();
@@ -1217,6 +1237,7 @@ public class SyncManager {
 
     /** 局域网推送刚把登录态 / 配置写进来：原地重载配置并完整刷新各页面，不重启进程 */
     public static void reloadInPlace() {
+        if (!LowSpec.sync()) return;
         reload(false);
         notifyDataChanged(true);
     }

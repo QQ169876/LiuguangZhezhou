@@ -1,5 +1,6 @@
 package com.fongmi.android.tv;
 
+import com.fongmi.android.tv.setting.LowSpec;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
@@ -103,9 +104,8 @@ public class App extends Application implements Application.ActivityLifecycleCal
         PlayWatchdog.check(); // 上次是不是「播着播着就没了」：是的话留一份日志并（MPV 时）自动降级
         CrashReporter.schedule(this); // 上次的崩溃日志后台回传归档网盘，传完即删
         AliveBeat.start(); // 存活心跳：进程无声消失时，日志里最后一行就是死亡时刻
-        SyncManager.boot();
-        MoonSync.boot();
-        com.fongmi.android.tv.chat.ChatManager.get().init(); // 交流模块：连接中继、清理过期附件
+        if (LowSpec.sync()) { SyncManager.boot(); MoonSync.boot(); }
+        if (LowSpec.chat()) com.fongmi.android.tv.chat.ChatManager.get().init(); // 交流模块：连接中继、清理过期附件
         ShortcutConfig.boot(); // 服务器上的快捷码配置：后台拉一次，取到就覆盖内置默认值（不用发版）
         BingeWords.boot();     // 刷剧题材提示词：启动先让本地缓存生效，再后台拉共享文档（拉不到用内置默认）
     }
@@ -148,8 +148,10 @@ public class App extends Application implements Application.ActivityLifecycleCal
         CrashReporter.tick(this); // 有些崩溃不重启进程，借页面恢复把日志补传出去
         if (activity != activity()) this.activity = activity;
         // 交流：任何页面都挂上全局新消息浮层；顺手确保 WS 在线（断连时立即重连，不等退避）
-        com.fongmi.android.tv.chat.ChatOverlay.get().attach(activity);
-        com.fongmi.android.tv.chat.ChatClient.get().ensureConnected();
+        if (LowSpec.chat()) {
+            com.fongmi.android.tv.chat.ChatOverlay.get().attach(activity);
+            com.fongmi.android.tv.chat.ChatClient.get().ensureConnected();
+        }
         DebugLog.d("Lifecycle", name(activity) + " onResume");
     }
 
@@ -183,7 +185,7 @@ public class App extends Application implements Application.ActivityLifecycleCal
     public void onActivityStopped(@NonNull Activity activity) {
         DebugLog.d("Lifecycle", name(activity) + " onStop");
         if (--foreground > 0) return;
-        MoonSync.exit(); // 退到后台时补一次同步
+        if (LowSpec.sync()) MoonSync.exit(); // 退到后台时补一次同步
     }
 
     private static String name(Activity activity) {

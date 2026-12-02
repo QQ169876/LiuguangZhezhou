@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.chat;
 
+import com.fongmi.android.tv.setting.LowSpec;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
@@ -52,8 +53,26 @@ public class ChatActivity extends AppCompatActivity {
     private static final int REQ_FILE = 2001;
     private static final int REQ_RECORD = 2002;
 
+    /**
+     * 交流界面前台计数：交流页与交流设置页共用，onStart/onStop 配对增减。
+     * 比 App.activity() 稳——后者在页面切换窗口期会短暂为 null，容易把「人还在交流页」误判成「不在」，
+     * 从而漏出提示音或系统通知。计数 > 0 就一律静默，两个页面互相切换时也不会出现空档。
+     */
+    private static final java.util.concurrent.atomic.AtomicInteger showing = new java.util.concurrent.atomic.AtomicInteger();
+
+    public static void enterChatPage() { showing.incrementAndGet(); }
+    /** 不低于 0：异常生命周期下 onStop 多调一次也不会把后续的前台状态算错 */
+    public static void leaveChatPage() { showing.updateAndGet(n -> Math.max(0, n - 1)); }
+    public static boolean isChatPageShowing() { return showing.get() > 0; }
+
     public static void start(Activity activity) {
-        activity.startActivity(new Intent(activity, ChatActivity.class));
+        if (!LowSpec.chat()) { LowSpec.block(activity); return; }
+        Intent i = new Intent(activity, ChatActivity.class);
+        // 交流页只保留一个实例：反复从首页 / 通知 / 浮层进入时把已有页面提到前台复用，
+        // 不新建、不叠栈，按返回也不会看到上一个交流页残留的「历史界面」。
+        // 用 REORDER_TO_FRONT 而不是 CLEAR_TOP，保留原有返回栈（播放页 / 首页不会被清掉）。
+        i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        activity.startActivity(i);
     }
 
     private RecyclerView list;
@@ -62,10 +81,10 @@ public class ChatActivity extends AppCompatActivity {
     private EditText input;
     private String channel;
     private long before;
-    private boolean loading;
     private Button voiceBtn;
     private ImageButton switchBtn;
-    private Button sendBtn;
+    // 手机端是小图标 ImageButton、TV 端是文字 Button，两者只用到 View.setVisibility
+    private View sendBtn;
     private LinearLayoutManager layoutManager;
     private boolean voiceMode;
     private boolean imeShown;
@@ -110,23 +129,83 @@ public class ChatActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (!LowSpec.chat()) { finish(); return; }
         EventBus.getDefault().register(this);
         recorder.setListener(() -> runOnUiThread(() -> finishRecord(false)));
-        channel = ChatConfig.channel();
+        channel = restoreChannel();
         buildUI();
         com.fongmi.android.tv.utils.DebugLog.d("Chat", "进入交流页 频道=" + channel + " TV=" + Util.isLeanback());
         if (!TextUtils.isEmpty(channel)) loadHistory();
         else chooseChannel();
     }
 
+    /**
+     * 恢复最后所在频道：chat_channel 现在是本机独有、不会被同步覆盖，正常情况下直接命中。
+     * 兜底：万一旧数据或主动退出把当前频道清空，就回落到「已加入频道列表」里最近的一个
+     * （addChannel 每次把新频道放最前），并立刻固化，避免每次进入都弹「加入频道」。
+     */
+    private String restoreChannel() {
+        String cur = ChatConfig.channel();
+        if (!TextUtils.isEmpty(cur)) return cur;
+        for (String c : ChatConfig.channels()) {
+            if (ChatCrypto.validChannel(c)) {
+                ChatConfig.channel(c);
+                return c;
+            }
+        }
+        return "";
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        enterChatPage();
+    }
+
+    @Override
+    protected void onStop() {
+        leaveChatPage();
+        super.onStop();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        onEnterForeground();
+    }
+
+    /**
+     * 单实例复用（onNewIntent）或重新回到前台时共用：撤通知、清未读、确保连接。
+     * 频道可能在交流设置页被切换 / 同步落地，顺手对齐一次；列表本身保留，不做整表重建。
+     */
+    private void onEnterForeground() {
+        // 打开交流页就撤掉通知栏里挂着的交流消息：系统通知和提示音一样，
+        // 都只是「用户不在交流界面」时提醒看新消息用的，人已经在这儿了就不该继续占着通知栏。
+        com.fongmi.android.tv.utils.Notify.cancelChat();
         // 只要打开交流界面就消除首页未读角标：不要求逐条查看，仅作「有新消息」提醒
         if (ChatConfig.unread() > 0) {
             ChatConfig.clearUnread();
             ChatEvent.unread();
         }
+        // 频道可能在交流设置页被切换 / 同步落地，顺手对齐一次；列表本身保留，不做整表重建。
+        // 只在配置里真的有频道且和当前不同时才切，避免把「退出频道」后主动清空的空态又填回去。
+        String cur = ChatConfig.channel();
+        if (!TextUtils.isEmpty(cur) && !cur.equals(channel)) {
+            channel = cur;
+            channelView.setText(TextUtils.isEmpty(channel) ? "未选择频道 ▾" : channel + " ▾");
+            adapter.set(new ArrayList<ChatMessage>());
+            if (!TextUtils.isEmpty(channel)) loadHistory();
+        }
+        // 断线时立即重连并补拉；已连接则是幂等的设置检查
+        ChatClient.get().ensureConnected();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        // 复用同一个交流页：不重新 buildUI、不重新拉首屏，避免叠出一串「历史界面」
+        onEnterForeground();
     }
 
     @Override
@@ -165,24 +244,19 @@ public class ChatActivity extends AppCompatActivity {
         channelView.setOnClickListener(v -> switchChannel());
         top.addView(channelView);
 
-        Button more = new Button(this);
-        more.setId(View.generateViewId());
-        more.setText("更多");
+        // 顶栏改为图标：更多(三点) / 管理(加号) / 设置(齿轮)，与底栏小图标同款、省地方
+        ImageButton more = iconButton(R.drawable.ic_chat_more, "更多");
         more.setOnClickListener(v -> {
             if (before > 0) ChatClient.get().pull(channel, before);
         });
         top.addView(more);
 
-        Button manage = new Button(this);
-        manage.setId(View.generateViewId());
-        manage.setText("管理");
+        ImageButton manage = iconButton(R.drawable.ic_chat_add, "管理");
         manage.setOnClickListener(v -> manageChannels());
         top.addView(manage);
 
         // 交流窗口内的设置快捷入口：与 APP 整体设置里的「交流设置」指向同一个页面
-        Button setting = new Button(this);
-        setting.setId(View.generateViewId());
-        setting.setText("设置");
+        ImageButton setting = iconButton(R.drawable.ic_chat_setting, "设置");
         setting.setOnClickListener(v -> ChatSettingActivity.start(this));
         top.addView(setting);
         root.addView(top);
@@ -249,34 +323,54 @@ public class ChatActivity extends AppCompatActivity {
             bottom.addView(voiceBtn);
         }
 
-        // 2026-12-02：TV 输入完消息按一下右就到「发送」，附件放发送后面，
-        // 避免「输入 → 附件 → 发送」要多按一下；手机端仍沿用微信式（附件在发送左侧）。
-        Button attach = new Button(this);
-        attach.setId(View.generateViewId());
-        attach.setText("附件");
-        attach.setMinWidth(dp(52));
-        attach.setOnClickListener(v -> pickFile(false));
-
-        sendBtn = new Button(this);
-        sendBtn.setId(View.generateViewId());
-        sendBtn.setText("发送");
-        sendBtn.setMinWidth(dp(60));
-        sendBtn.setOnClickListener(v -> send());
-        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sendLp.setMargins(dp(4), 0, 0, 0);
-        sendBtn.setLayoutParams(sendLp);
+        // 附件/发送按钮分端处理（马先生 2026-12-02）：
+        // TV 保留文字按钮——遥控器焦点链把底栏当 TextView 串起来，且顺序是「输入→发送→附件」；
+        // 手机端改成小图标，与左侧「语音切换」同款，把省下的宽度让给文本输入框。
         if (tv) {
+            Button attach = new Button(this);
+            attach.setId(View.generateViewId());
+            attach.setText("附件");
+            attach.setMinWidth(dp(52));
+            attach.setOnClickListener(v -> pickFile(false));
+
+            Button send = new Button(this);
+            send.setId(View.generateViewId());
+            send.setText("发送");
+            send.setMinWidth(dp(60));
+            send.setOnClickListener(v -> send());
+            LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sendLp.setMargins(dp(4), 0, 0, 0);
+            send.setLayoutParams(sendLp);
+            sendBtn = send;
             // TV：输入框 → 发送 → 附件（输入完右一下即发送，不用先跨过附件）
-            bottom.addView(sendBtn);
+            bottom.addView(send);
             bottom.addView(attach);
+            root.addView(bottom);
+            setupTvFocus(channelView, more, manage, setting, list, input, attach, send);
         } else {
+            ImageButton attach = iconButton(R.drawable.ic_chat_attach, "附件");
+            attach.setOnClickListener(v -> pickFile(false));
+            ImageButton send = iconButton(R.drawable.ic_chat_send, "发送");
+            send.setOnClickListener(v -> send());
+            sendBtn = send;
             // 手机：输入框 → 附件 → 发送（微信式，拇指顺手）
             bottom.addView(attach);
-            bottom.addView(sendBtn);
+            bottom.addView(send);
+            root.addView(bottom);
         }
-        root.addView(bottom);
+    }
 
-        if (tv) setupTvFocus(channelView, more, manage, setting, list, input, attach, sendBtn);
+    /** 手机端底栏小图标按钮：与左侧语音切换键同款（40dp 方形、6dp padding、FIT_CENTER） */
+    private ImageButton iconButton(int resId, String desc) {
+        ImageButton b = new ImageButton(this);
+        b.setId(View.generateViewId());
+        b.setImageResource(resId);
+        b.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        b.setPadding(dp(6), dp(6), dp(6), dp(6));
+        int sz = dp(40);
+        b.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
+        b.setContentDescription(desc);
+        return b;
     }
 
     /**
@@ -312,13 +406,13 @@ public class ChatActivity extends AppCompatActivity {
     }
 
     /** TV 遥控器：焦点高亮 + 明确的上下左右焦点链，进入页面默认聚焦消息列表（TV 无语音按钮） */
-    private void setupTvFocus(TextView channel, Button more, Button manage, Button setting, RecyclerView recycler, EditText edit, Button attach, Button send) {
-        TextView[] items = {channel, more, manage, setting, edit, attach, send};
-        for (TextView v : items) {
+    private void setupTvFocus(TextView channel, ImageButton more, ImageButton manage, ImageButton setting, RecyclerView recycler, EditText edit, Button attach, Button send) {
+        View[] items = {channel, more, manage, setting, edit, attach, send};
+        for (View v : items) {
             v.setFocusable(true);
             v.setFocusableInTouchMode(true);
             v.setBackgroundResource(R.drawable.selector_chat_focus);
-            if (v != edit) v.setTextSize(18);
+            if (v instanceof TextView && v != edit) ((TextView) v).setTextSize(18);
         }
         // 顶栏横向
         channel.setNextFocusRightId(more.getId());
@@ -435,11 +529,31 @@ public class ChatActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 加载历史：先从本地聊天库取最近一页立即渲染，再向服务端补拉最新一页。
+     * 以前只认网络回包，断线 / 重连 / 服务端只保留一天时，列表会被打回旧的一页甚至空掉；
+     * 本地首屏让内容只增不减，网络回来的是增量合并，不会再出现「对话内容回滚」。
+     */
     private void loadHistory() {
-        if (TextUtils.isEmpty(channel) || loading) return;
-        loading = true;
+        if (TextUtils.isEmpty(channel)) return;
+        final String target = channel;
+        final String room = ChatCrypto.room(target);
+        new Thread(() -> {
+            final List<ChatMessage> local;
+            try {
+                local = new ArrayList<>(ChatDatabase.get().dao().latest(room, 40));
+            } catch (Throwable t) {
+                return;
+            }
+            Collections.reverse(local); // 库里按时间倒序，列表统一按时间升序（旧→新）
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || !target.equals(channel)) return;
+                boolean atBottom = isAtBottom();
+                if (adapter.merge(local) > 0 && atBottom) scrollToBottom();
+            });
+        }, "chat-local-load").start();
         before = 0;
-        ChatClient.get().pull(channel, 0);
+        ChatClient.get().pull(target, 0);
     }
 
     private void send() {
@@ -522,7 +636,16 @@ public class ChatActivity extends AppCompatActivity {
         new Thread(() -> {
             boolean ok = ChatManager.get().sendVoiceFile(voiceChannel, voiceFile, voiceSeconds);
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送结果 ok=" + ok + " 秒数=" + voiceSeconds);
-            runOnUiThread(() -> Toast.makeText(this, ok ? "已发送语音 " + voiceSeconds + " 秒" : failMessage("语音"), Toast.LENGTH_LONG).show());
+            runOnUiThread(() -> {
+                if (ok) {
+                    // 成功提示只在调试模式显示：正常使用时列表里多出的语音气泡本身就是反馈，
+                    // 不必再弹「已发送语音 X 秒」打扰（马先生 2026-12-02）。失败提示始终保留。
+                    if (com.fongmi.android.tv.utils.DebugLog.isEnabled())
+                        Toast.makeText(this, "已发送语音 " + voiceSeconds + " 秒", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, failMessage("语音"), Toast.LENGTH_LONG).show();
+                }
+            });
         }, "chat-voice-send").start();
     }
 
@@ -703,7 +826,15 @@ public class ChatActivity extends AppCompatActivity {
         final String what = voice ? "语音" : "附件";
         new Thread(() -> {
             boolean ok = voice ? ChatManager.get().sendVoice(fileChannel, uri) : ChatManager.get().sendFile(fileChannel, uri, "file", null);
-            runOnUiThread(() -> Toast.makeText(this, ok ? "已发送" : failMessage(what), Toast.LENGTH_LONG).show());
+            runOnUiThread(() -> {
+                if (ok) {
+                    // 同录音直发：成功提示仅在调试模式显示，失败提示始终保留
+                    if (com.fongmi.android.tv.utils.DebugLog.isEnabled())
+                        Toast.makeText(this, "已发送", Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, failMessage(what), Toast.LENGTH_LONG).show();
+                }
+            });
         }, "chat-file-send").start();
     }
 
@@ -731,6 +862,26 @@ public class ChatActivity extends AppCompatActivity {
         if (TextUtils.isEmpty(m.fileId)) return;
         if ("voice".equals(m.kind)) {
             playVoice(m);
+            return;
+        }
+        // 图片 / 视频走内置查看器，不再 ACTION_VIEW 调系统播放器（马先生 2026-12-02）
+        String name = m.fileName == null ? "" : m.fileName;
+        if (ChatMedia.isMedia(name)) {
+            ChatMedia.clearFailed(m.fileId); // 主动点开允许重新下载
+            final boolean video = ChatMedia.isVideo(name);
+            if (!ChatMedia.plainFile(this, m).exists())
+                Toast.makeText(this, "正在下载附件…", Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                File plain = ChatMedia.prepare(getApplicationContext(), m);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (plain == null) {
+                        Toast.makeText(this, "附件下载失败或已过期", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    ChatMediaActivity.start(this, plain, video, name);
+                });
+            }, "chat-media-open").start();
             return;
         }
         File f = ChatLimits.file(m.fileId);
@@ -762,52 +913,97 @@ public class ChatActivity extends AppCompatActivity {
             Intent i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".provider", out), mimeOf(m.fileName));
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            // 按真实 MIME 发出去后，TV 上可能压根没有能接的应用，先查再跳，避免抛异常
+            if (i.resolveActivity(getPackageManager()) == null) {
+                Toast.makeText(this, "当前设备没有可打开该附件的应用", Toast.LENGTH_SHORT).show();
+                return;
+            }
             startActivity(i);
         } catch (Exception e) {
             Toast.makeText(this, "打开失败", Toast.LENGTH_SHORT).show();
         }
     }
 
+    /**
+     * 非媒体附件走系统打开时的 MIME。以前一律返回通配类型（星号斜杠星号），
+     * TV 上会被自家播放页（ACTION_VIEW + content/file）接走，拿 ExoPlayer 去播一张
+     * .jpg 导致 native 崩（2026-12-02 Sony KD-65X80L 14:48 那份 crash 日志）。
+     * 这里按真实后缀给类型，认不出的给 application/octet-stream，不再用通配把文件丢给播放器。
+     */
     private String mimeOf(String name) {
-        if (name.endsWith(".apk")) return "application/vnd.android.package-archive";
-        if (name.endsWith(".mp4")) return "video/mp4";
-        if (name.endsWith(".mp3") || name.endsWith(".m4a")) return "audio/*";
-        return "*/*";
+        String n = name == null ? "" : name;
+        String ext = n.lastIndexOf('.') >= 0 ? n.substring(n.lastIndexOf('.') + 1).toLowerCase() : "";
+        if ("apk".equals(ext)) return "application/vnd.android.package-archive";
+        if ("mp4".equals(ext) || "mkv".equals(ext) || "webm".equals(ext)) return "video/mp4";
+        if ("mp3".equals(ext) || "m4a".equals(ext) || "aac".equals(ext) || "ogg".equals(ext)) return "audio/*";
+        String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return TextUtils.isEmpty(mime) ? "application/octet-stream" : mime;
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onChat(ChatEvent e) {
         if (e.getType() == ChatEvent.Type.HISTORY) {
-            if (!e.isSync()) loading = false;
+            // 只认当前频道：重连补拉会给所有已加入频道各发一次 pull，别的频道历史混进来
+            // 会把当前列表整表替换成「旧的一页」，正是内容回滚的最大来源。
+            if (TextUtils.isEmpty(channel) || !ChatCrypto.room(channel).equals(e.getRoom())) return;
             List<ChatMessage> items = e.getItems();
-            if (items != null && !items.isEmpty()) {
-                // 服务端按 seq 降序（新→旧）返回；交流列表统一转成升序（旧→新），
-                // 最新消息在底部 —— 与微信/QQ 方向一致，配合 setStackFromEnd 贴底。
-                List<ChatMessage> asc = new ArrayList<>(items);
-                Collections.reverse(asc);
-                if (e.isSync()) {
-                    // 连接恢复后的后台补拉：只把没显示过的新消息追加到底部（按 id 去重），
-                    // 不打断用户正在翻的更早历史，也不改动分页游标。
-                    boolean atBottom = layoutManager.findLastCompletelyVisibleItemPosition() >= adapter.getItemCount() - 2;
-                    for (ChatMessage m : asc) adapter.add(m);
-                    if (atBottom) scrollToBottom();
-                    return;
-                }
-                if (before == 0) {
-                    adapter.set(asc);
-                    scrollToBottom();
-                } else {
-                    adapter.addTop(asc); // 更早的一批插到顶部，保持当前位置
-                }
+            if (items == null || items.isEmpty()) return;
+            long reqBefore = e.getBefore();
+            // 首屏 / 后台补拉：有序合并（只增不减）；分页拉更早的一批：合并后保持滚动锚点
+            mergeKeepingAnchor(items, !e.isSync() && reqBefore == 0);
+            // 分页游标由「首屏或明确翻页请求」推进；补拉 / 无法配对的过期回包不动游标。
+            // 注意：WS 刚连上时 refreshAll 的补拉也是 before=0，得让它把游标初始化出来，
+            // 否则用户点「更多」时 before 还是 0，会重复拉第一页而不是更早的一页。
+            if (reqBefore >= 0 && (!e.isSync() || before == 0)) {
                 long min = Long.MAX_VALUE;
-                for (ChatMessage m : asc) min = Math.min(min, m.seq);
-                before = min;
+                for (ChatMessage m : items) if (m.seq > 0) min = Math.min(min, m.seq);
+                if (min != Long.MAX_VALUE) before = min;
             }
+        } else if (e.getType() == ChatEvent.Type.ACK) {
+            // 本地占位消息拿到服务端 seq/ts 后原位对齐，避免盒子时钟不准造成顺序倒挂
+            if (e.getSeq() > 0) adapter.bindSeq(e.getId(), e.getSeq(), e.getTs());
         } else if (e.getType() == ChatEvent.Type.MESSAGE) {
             ChatMessage m = e.getMessage();
-            if (m != null && m.channel.equals(channel)) {
-                adapter.add(m);
-                scrollToBottom();
+            if (m != null && !TextUtils.isEmpty(m.channel) && m.channel.equals(channel)) {
+                // 实时消息也走有序合并：本地自发占位与服务端回包同 id 时只保留一条，
+                // 不再无脑追加到列表末尾造成顺序倒挂；不在底部时保持正在看的位置。
+                mergeKeepingAnchor(Collections.singletonList(m), false);
+            }
+        }
+    }
+
+    /** 是否正贴在最新一条附近：不在底部时不要强行把用户拽回底部 */
+    private boolean isAtBottom() {
+        int last = layoutManager.findLastCompletelyVisibleItemPosition();
+        return last == RecyclerView.NO_POSITION || last >= adapter.getItemCount() - 2;
+    }
+
+    /**
+     * 有序合并一批消息并保持阅读位置：
+     * 合并前记住第一个可见项的 id 与偏移，合并后按 id 找回新位置恢复；
+     * 只有原本贴底（或明确指定首屏）才滚到最新。任何回包都不会清空 / 重建列表。
+     */
+    private void mergeKeepingAnchor(List<ChatMessage> items, boolean firstPage) {
+        boolean wasEmpty = adapter.getItemCount() == 0;
+        boolean atBottom = isAtBottom();
+        int first = layoutManager.findFirstVisibleItemPosition();
+        View anchorView = layoutManager.findViewByPosition(first);
+        int offset = anchorView == null ? 0 : anchorView.getTop();
+        String anchorId = first >= 0 && first < adapter.getItemCount() ? adapter.items().get(first).id : null;
+
+        int added = adapter.merge(items);
+        if (added <= 0) return;
+        // 原本空列表时首屏一定要贴底（setStackFromEnd 之外再兜一层）
+        if (firstPage || wasEmpty || atBottom) {
+            scrollToBottom();
+            return;
+        }
+        if (anchorId == null) return;
+        List<ChatMessage> all = adapter.items();
+        for (int i = 0; i < all.size(); i++) {
+            if (anchorId.equals(all.get(i).id)) {
+                layoutManager.scrollToPositionWithOffset(i, offset);
+                return;
             }
         }
     }

@@ -13,6 +13,7 @@ import com.fongmi.android.tv.databinding.ActivityScanBinding;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.utils.Util;
 import com.fongmi.android.tv.utils.AiCode;
+import com.fongmi.android.tv.moontv.MoonCode;
 import com.fongmi.android.tv.webdav.WebDavCode;
 import com.google.zxing.BarcodeFormat;
 import com.journeyapps.barcodescanner.BarcodeCallback;
@@ -53,7 +54,9 @@ public class ScanActivity extends BaseActivity implements BarcodeCallback {
         String text = result.getText();
         if (text == null || text.isEmpty()) return;
         // 设置分享码（LGSC1. 开头的密文）也走扫码：交给 ShareActivity 弹风险确认后导入
+        // 影视站分享码现在只带站点网址（不带 user），不再被 isWebDav 认出，单列一条识别
         if (!text.startsWith("http") && !WebDavCode.isWebDav(text) && !AiCode.isAi(text)
+                && !MoonCode.isMoon(text)
                 && !com.fongmi.android.tv.share.ShareCode.isShareCode(text)) return;
         setResult(RESULT_OK, new Intent().putExtra("address", text));
         finish();
