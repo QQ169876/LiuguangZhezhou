@@ -159,8 +159,10 @@ public class ChatActivity extends AppCompatActivity {
         channelView.setId(View.generateViewId());
         channelView.setTextSize(tv ? 20 : 16);
         channelView.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        channelView.setText(TextUtils.isEmpty(channel) ? "未选择频道" : channel);
-        channelView.setOnClickListener(v -> chooseChannel());
+        channelView.setText(TextUtils.isEmpty(channel) ? "未选择频道 ▾" : channel + " ▾");
+        // 频道号本身即下拉列表：点一下列出已加入频道，直接选就切过去；
+        // 「加入频道」放到管理里，避免误触新建（马先生 2026-12-02）。
+        channelView.setOnClickListener(v -> switchChannel());
         top.addView(channelView);
 
         Button more = new Button(this);
@@ -247,12 +249,13 @@ public class ChatActivity extends AppCompatActivity {
             bottom.addView(voiceBtn);
         }
 
+        // 2026-12-02：TV 输入完消息按一下右就到「发送」，附件放发送后面，
+        // 避免「输入 → 附件 → 发送」要多按一下；手机端仍沿用微信式（附件在发送左侧）。
         Button attach = new Button(this);
         attach.setId(View.generateViewId());
         attach.setText("附件");
         attach.setMinWidth(dp(52));
         attach.setOnClickListener(v -> pickFile(false));
-        bottom.addView(attach);
 
         sendBtn = new Button(this);
         sendBtn.setId(View.generateViewId());
@@ -262,7 +265,15 @@ public class ChatActivity extends AppCompatActivity {
         LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sendLp.setMargins(dp(4), 0, 0, 0);
         sendBtn.setLayoutParams(sendLp);
-        bottom.addView(sendBtn);
+        if (tv) {
+            // TV：输入框 → 发送 → 附件（输入完右一下即发送，不用先跨过附件）
+            bottom.addView(sendBtn);
+            bottom.addView(attach);
+        } else {
+            // 手机：输入框 → 附件 → 发送（微信式，拇指顺手）
+            bottom.addView(attach);
+            bottom.addView(sendBtn);
+        }
         root.addView(bottom);
 
         if (tv) setupTvFocus(channelView, more, manage, setting, list, input, attach, sendBtn);
@@ -317,11 +328,11 @@ public class ChatActivity extends AppCompatActivity {
         manage.setNextFocusRightId(setting.getId());
         setting.setNextFocusLeftId(manage.getId());
         setting.setNextFocusDownId(recycler.getId());
-        // 底栏横向（TV 无语音：输入框 → 附件 → 发送）
-        edit.setNextFocusRightId(attach.getId());
-        attach.setNextFocusLeftId(edit.getId());
-        attach.setNextFocusRightId(send.getId());
-        send.setNextFocusLeftId(attach.getId());
+        // 底栏横向（TV 无语音：输入框 → 发送 → 附件，输入完右一下即发送）
+        edit.setNextFocusRightId(send.getId());
+        send.setNextFocusLeftId(edit.getId());
+        send.setNextFocusRightId(attach.getId());
+        attach.setNextFocusLeftId(send.getId());
         // 消息列表与上下栏互通
         recycler.setFocusable(true);
         recycler.setNextFocusUpId(setting.getId());
@@ -337,8 +348,43 @@ public class ChatActivity extends AppCompatActivity {
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
+    /** 频道号下拉：列出已加入频道，点选即切换；管理/新建入口单独放管理里 */
+    private void switchChannel() {
+        String[] chs = ChatConfig.channels();
+        if (chs.length == 0) {
+            new AlertDialog.Builder(this)
+                    .setTitle("还没有频道")
+                    .setMessage("请先到「管理 → 添加频道」加入一个频道。")
+                    .setPositiveButton("打开管理", (d, w) -> manageChannels())
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("切换频道")
+                .setItems(chs, (d, which) -> {
+                    String name = chs[which];
+                    if (name.equals(channel)) return;
+                    joinChannel(name);
+                })
+                .setPositiveButton("管理频道", (d, w) -> manageChannels())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 切到指定频道：更新当前频道、补 join、清空列表并重拉历史 */
+    private void joinChannel(String name) {
+        channel = name;
+        ChatConfig.channel(name);
+        ChatClient.get().join(name);
+        channelView.setText(name + " ▾");
+        adapter.set(new ArrayList<ChatMessage>());
+        loadHistory();
+        Toast.makeText(this, "已切换到：" + name, Toast.LENGTH_SHORT).show();
+    }
+
+    /** 加入新频道（仅从「管理 → 添加频道」进入，避免点频道号就弹新建） */
     private void chooseChannel() {
-        String[]chs = ChatConfig.channels();
         android.widget.EditText edit = new android.widget.EditText(this);
         edit.setHint("输入频道名（6位以上，数字/小写字母/中文）");
         new AlertDialog.Builder(this)
@@ -350,11 +396,7 @@ public class ChatActivity extends AppCompatActivity {
                         Toast.makeText(this, "频道名需 6 位以上，仅数字/小写字母/中文", Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    channel = name;
-                    ChatConfig.channel(name);
-                    ChatClient.get().join(name);
-                    channelView.setText(name);
-                    loadHistory();
+                    joinChannel(name);
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -388,7 +430,7 @@ public class ChatActivity extends AppCompatActivity {
         if (delete) ChatDatabase.get().dao().clear(ChatCrypto.room(name));
         if (name.equals(channel)) {
             channel = "";
-            channelView.setText("未选择频道");
+            channelView.setText("未选择频道 ▾");
             adapter.set(new ArrayList<ChatMessage>());
         }
     }
@@ -474,7 +516,19 @@ public class ChatActivity extends AppCompatActivity {
         com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：结束 秒数=" + seconds + " 文件=" + (file == null ? "null" : file.length() + "B"));
         boolean ok = ChatManager.get().sendVoiceFile(channel, file, seconds);
         com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送结果 ok=" + ok + " 秒数=" + seconds);
-        Toast.makeText(this, ok ? "已发送语音 " + seconds + " 秒" : "发送失败（可能超过限额）", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, ok ? "已发送语音 " + seconds + " 秒" : failMessage("语音"), Toast.LENGTH_LONG).show();
+    }
+
+    /** 按服务端返回码给出准确失败原因，不再一律说「可能超过限额」 */
+    private String failMessage(String what) {
+        ChatManager.SendResult r = ChatManager.lastResult();
+        if ("TOO_LARGE".equals(r.code)) {
+            return what + "超过服务端限额" + (r.limit > 0 ? "（上限 " + (r.limit / 1024 / 1024) + " MB）" : "") + "，请缩小后重发";
+        }
+        if ("MAGIC_MISMATCH".equals(r.code)) return what + "格式未通过服务端校验，请换个文件重试";
+        if ("RATE_LIMIT".equals(r.code)) return "发送太频繁，请稍后再试";
+        if ("EXCEPTION".equals(r.code)) return what + "发送异常，请检查网络后重试";
+        return what + "发送失败，请检查交流服务器连接后重试";
     }
 
     private void resetVoiceBtn() {
@@ -638,7 +692,7 @@ public class ChatActivity extends AppCompatActivity {
         Uri uri = data.getData();
         boolean voice = req == REQ_FILE + 1;
         boolean ok = voice ? ChatManager.get().sendVoice(channel, uri) : ChatManager.get().sendFile(channel, uri, "file", null);
-        Toast.makeText(this, ok ? "已发送" : "发送失败（可能超过限额）", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, ok ? "已发送" : failMessage(voice ? "语音" : "附件"), Toast.LENGTH_LONG).show();
     }
 
     private void onShareClick(ChatMessage m) {

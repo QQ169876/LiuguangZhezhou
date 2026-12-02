@@ -1,15 +1,22 @@
 package com.fongmi.android.tv.chat;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.bumptech.glide.Glide;
 import com.fongmi.android.tv.R;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -75,7 +82,9 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         } else if ("setting".equals(m.kind)) {
             try {
                 org.json.JSONObject j = new org.json.JSONObject(text);
-                display = "[" + j.optString("nick", "") + "] 分享了设置：" + j.optString("title", "") + "（点击导入）";
+                String summary = j.optString("summary", "");
+                display = "[" + j.optString("nick", "") + "] 分享了设置：" + j.optString("title", "设置分享码")
+                        + (summary.isEmpty() ? "" : "（" + summary + "）") + "（点击导入）";
             } catch (Exception e) {
                 display = "[设置分享] 点击导入";
             }
@@ -84,7 +93,9 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             String dur = fn.replaceAll("[^0-9]", "");
             display = (m.mine ? "我" : "") + " [语音" + (dur.isEmpty() ? "" : " " + dur + "秒") + "] 点击播放";
         } else if ("file".equals(m.kind)) {
-            display = (m.mine ? "我" : "") + " [附件] " + (m.fileName == null ? "" : m.fileName);
+            String fn = m.fileName == null ? "" : m.fileName;
+            display = (m.mine ? "我" : "") + " [" + (isImage(fn) ? "图片" : isVideo(fn) ? "视频" : "附件") + "] " + fn
+                    + (isMedia(fn) ? "（点击查看完整）" : "");
         } else {
             try {
                 org.json.JSONObject j = new org.json.JSONObject(text);
@@ -95,6 +106,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         }
         h.text.setText(display);
         h.text.setAlpha(1f);
+        bindThumb(h, m);
         if (com.fongmi.android.tv.utils.Util.isLeanback()) {
             h.itemView.setBackgroundResource(R.drawable.selector_chat_focus);
             h.itemView.setFocusable(true);
@@ -107,6 +119,64 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         });
     }
 
+    /** 媒体附件显示缩略图：本地缓存解密后交给 Glide；没有缓存时先不显示，点开时再下载 */
+    private void bindThumb(VH h, ChatMessage m) {
+        h.thumb.setVisibility(View.GONE);
+        h.thumb.setImageDrawable(null);
+        if (!"file".equals(m.kind)) return;
+        String name = m.fileName == null ? "" : m.fileName.toLowerCase();
+        if (!isImage(name) && !isVideo(name)) return;
+        File cipher = ChatLimits.file(m.fileId);
+        if (!cipher.exists() || cipher.length() <= 12) return;
+        byte[] plain;
+        try {
+            byte[] all = new byte[(int) cipher.length()];
+            java.io.FileInputStream in = new java.io.FileInputStream(cipher);
+            int n = 0, k;
+            while ((k = in.read(all, n, all.length - n)) != -1) n += k;
+            in.close();
+            plain = ChatCrypto.decryptBytes(m.channel, java.util.Arrays.copyOf(all, n));
+        } catch (Exception e) {
+            return;
+        }
+        if (plain.length == 0) return;
+        File out = new File(ChatLimits.dir(), "thumb_" + m.fileId + (isImage(name) ? ".img" : ".mp4"));
+        try {
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(out);
+            fos.write(plain);
+            fos.close();
+        } catch (Exception e) {
+            return;
+        }
+        h.thumb.setVisibility(View.VISIBLE);
+        if (isImage(name)) {
+            try {
+                Bitmap bm = BitmapFactory.decodeFile(out.getAbsolutePath());
+                if (bm != null) h.thumb.setImageBitmap(bm);
+                else Glide.with(h.thumb).load(out).centerCrop().into(h.thumb);
+            } catch (Exception ignored) {
+            }
+        } else {
+            try {
+                Glide.with(h.thumb).asBitmap().frame(0).load(Uri.fromFile(out)).centerCrop().into(h.thumb);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static boolean isMedia(String name) {
+        return isImage(name) || isVideo(name);
+    }
+
+    private static boolean isImage(String name) {
+        return name != null && (name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg")
+                || name.endsWith(".gif") || name.endsWith(".webp"));
+    }
+
+    private static boolean isVideo(String name) {
+        return name != null && (name.endsWith(".mp4") || name.endsWith(".webm") || name.endsWith(".mkv"));
+    }
+
     @Override
     public int getItemCount() {
         return items.size();
@@ -114,10 +184,12 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
 
     static class VH extends RecyclerView.ViewHolder {
         final TextView text;
+        final ImageView thumb;
 
         VH(View v) {
             super(v);
             text = v.findViewById(R.id.chatText);
+            thumb = v.findViewById(R.id.chatThumb);
         }
     }
 }

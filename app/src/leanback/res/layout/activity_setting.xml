@@ -251,9 +251,8 @@
             android:orientation="horizontal">
 
             <com.google.android.material.textview.MaterialTextView
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:gravity="center"
                 android:text="@string/setting_chat"
                 android:textColor="@color/white"
                 android:textSize="18sp" />
@@ -273,9 +272,8 @@
             android:orientation="horizontal">
 
             <com.google.android.material.textview.MaterialTextView
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:gravity="center"
                 android:text="@string/setting_share"
                 android:textColor="@color/white"
                 android:textSize="18sp" />

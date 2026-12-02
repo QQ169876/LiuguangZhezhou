@@ -117,6 +117,7 @@ public class ChatManager {
     /**
      * 设置分享码走交流通道（马先生 2026-12-02）：kind=setting，卡片里带加密分享码，
      * 对方点一下就弹风险确认 → 合并/覆盖 → 去重导入。码本身已 AES-GCM 加密，服务端只见到密文。
+     * summary 是「点播源、收藏…」的内容摘要，让接收方在卡片上就能看到带了什么（约定 2026-12-02 补完）。
      */
     public void sendSettingShare(String channel, String title, String code) {
         if (TextUtils.isEmpty(channel) || TextUtils.isEmpty(code)) return;
@@ -124,12 +125,36 @@ public class ChatManager {
             JSONObject payload = new JSONObject();
             payload.put("title", clean(title));
             payload.put("code", code);
+            com.fongmi.android.tv.share.ShareCode.Payload p = com.fongmi.android.tv.share.ShareCode.decode(code);
+            payload.put("summary", p == null ? "内容无法预览（分享码可能已损坏）" : clean(p.summary()));
             payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
             payload.put("dev", ChatConfig.deviceId());
             sendLocal(channel, "setting", payload.toString(), null);
             ChatClient.get().sendMessage(channel, "setting", payload.toString(), null);
         } catch (Exception ignored) {
         }
+    }
+
+    /** 一次发送的结果：不含明文，只带失败码与限额，供 UI 给出准确提示 */
+    public static class SendResult {
+        public boolean ok = false;
+        public String code = "";
+        public long limit = 0;
+    }
+
+    private static volatile SendResult lastResult = new SendResult();
+
+    /** 最近一次附件/语音发送的结果（UI 弹提示用） */
+    public static SendResult lastResult() {
+        return lastResult;
+    }
+
+    private static void record(boolean ok, String code, long limit) {
+        SendResult r = new SendResult();
+        r.ok = ok;
+        r.code = code == null ? "" : code;
+        r.limit = limit;
+        lastResult = r;
     }
 
     /** 名称清洗：去控制字符、限长 100 */
@@ -164,6 +189,7 @@ public class ChatManager {
             int limit = ChatClient.get().limitOf("media");
             if (plain.length > limit) {
                 com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音超限额 " + plain.length + ">" + limit);
+                record(false, "TOO_LARGE", limit);
                 return false;
             }
 
@@ -175,7 +201,10 @@ public class ChatManager {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音上传 明文=" + plain.length + "B 密文=" + cipherBytes.length + "B cat=" + info.cat + " magic=" + info.magic);
             ChatClient.UploadResult up = ChatClient.get().uploadChecked(channel, info, cipherBytes);
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音上传结果 ok=" + up.ok + " code=" + up.code + " limit=" + up.limit);
-            if (!up.ok) return false;
+            if (!up.ok) {
+                record(false, up.code, up.limit);
+                return false;
+            }
 
             JSONObject payload = new JSONObject();
             payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
@@ -184,9 +213,11 @@ public class ChatManager {
             payload.put("fileName", info.name);
             sendLocal(channel, "voice", payload.toString(), info);
             ChatClient.get().sendMessage(channel, "voice", payload.toString(), info);
+            record(true, "", 0);
             return true;
         } catch (Exception e) {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音发送异常：" + e);
+            record(false, "EXCEPTION", 0);
             return false;
         }
     }
@@ -202,11 +233,13 @@ public class ChatManager {
             InputStream in = App.get().getContentResolver().openInputStream(uri);
             if (in == null) return false;
             int total = 0;
-            int limit = ChatClient.get().limitOf(ChatLimits.categoryOf(name));
+            String cat = ChatLimits.categoryOf(name);
+            int limit = ChatClient.get().limitOf(cat);
             while ((n = in.read(buf)) != -1) {
                 total += n;
                 if (total > limit) {
                     in.close();
+                    record(false, "TOO_LARGE", limit);
                     return false;
                 }
                 bos.write(buf, 0, n);
@@ -219,7 +252,10 @@ public class ChatManager {
             ChatLimits.FileInfo info = ChatLimits.FileInfo.create(name, plain.length, ChatCrypto.magic(head));
             byte[] cipherBytes = ChatCrypto.encryptBytes(channel, plain);
             ChatClient.UploadResult up = ChatClient.get().uploadChecked(channel, info, cipherBytes);
-            if (!up.ok) return false;
+            if (!up.ok) {
+                record(false, up.code, up.limit);
+                return false;
+            }
 
             JSONObject payload = new JSONObject();
             payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
@@ -229,9 +265,11 @@ public class ChatManager {
             sendLocal(channel, kind, payload.toString(), info);
             ChatClient.get().sendMessage(channel, kind, payload.toString(), info);
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "附件发送完成 kind=" + kind + " magic=" + info.magic);
+            record(true, "", 0);
             return true;
         } catch (Exception e) {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "附件发送异常：" + e);
+            record(false, "EXCEPTION", 0);
             return false;
         }
     }
