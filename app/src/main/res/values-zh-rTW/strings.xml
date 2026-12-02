@@ -360,6 +360,7 @@
     <string name="webdav_success">同步成功</string>
     <string name="webdav_fail">同步失敗</string>
     <string name="webdav_corrupt">雲端同步檔損壞（檔案在，但內容讀不出來），已中止同步保護本機資料</string>
+    <string name="webdav_not_json">伺服器回傳的不是同步檔（網頁或登入頁），請核對 WebDAV 位址、帳號與登入狀態</string>
     <string name="webdav_remote_blank">雲端同步檔是空的，已阻止清空本機紀錄</string>
     <string name="webdav_switch_wait">還沒選同步方向，請先到同步設定裡選一次以哪邊為準，再同步</string>
     <string name="webdav_remote_title">這個目錄裡已經有資料</string>

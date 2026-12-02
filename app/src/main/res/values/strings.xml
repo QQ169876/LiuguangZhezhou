@@ -361,6 +361,7 @@
     <string name="webdav_success">Sync successful</string>
     <string name="webdav_fail">Sync failed</string>
     <string name="webdav_corrupt">Cloud sync file is corrupted (present but unreadable). Sync stopped to protect local data.</string>
+    <string name="webdav_not_json">The server returned a web page instead of the sync file. Check the WebDAV address, account and login state.</string>
     <string name="webdav_remote_blank">Cloud sync file is empty. Refused to wipe local history.</string>
     <string name="webdav_switch_wait">Pick a sync direction first: open sync settings and choose which side wins.</string>
     <string name="webdav_remote_title">That folder already has data</string>

@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
 import android.os.Build;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.widget.Toast;
@@ -39,6 +40,11 @@ public class Notify {
     public static final int CHAT_ID = 9528;
     private AlertDialog mDialog;
     private Toast mToast;
+    /** 每种文案各自的「上次弹出时刻」：同一条错误被多个同步任务接连回调时，别刷屏。
+     *  按文案分开设窗口，是为了不被中间夹进来的另一条提示（比如 auto_stop）打断去重
+     *  （马先生 2026-12-03 TV 网盘日志：7 秒内同一句「云端同步文件损坏」弹了 4 次）。 */
+    private final Map<String, Long> lastToastAt = new ConcurrentHashMap<>();
+    private static final long DEDUP_MS = 5000;
 
     private static class Loader {
         static volatile Notify INSTANCE = new Notify();
@@ -259,7 +265,23 @@ public class Notify {
         return true;
     }
 
-    private void makeText(String text) {
+    private synchronized void makeText(String text) {
+        long now = SystemClock.elapsedRealtime();
+        // 顺手清掉过期记录，别让这张表一直长（文案种类很少，但保险一点）
+        if (lastToastAt.size() > 32) {
+            for (Map.Entry<String, Long> e : lastToastAt.entrySet()) {
+                if (now - e.getValue() >= DEDUP_MS) lastToastAt.remove(e.getKey());
+            }
+        }
+        // 同一文案 5 秒内重复就合并。窗口按文案各自记，中间夹进来的另一条提示不会打断去重。
+        // 日志里 TV 设置页 7 秒内把「同步失败 云端同步文件损坏」弹了 4 次，就是多个同步任务
+        // 接连回调、这里每次都 cancel 再 show 造成的刷屏。不同文案、间隔够久都不受影响。
+        Long last = lastToastAt.get(text);
+        if (last != null && now - last < DEDUP_MS) {
+            DebugLog.d("Notify", "Toast 合并重复 " + text);
+            return;
+        }
+        lastToastAt.put(text, now);
         if (mToast != null) mToast.cancel();
         mToast = Toast.makeText(App.get(), text, Toast.LENGTH_LONG);
         DebugLog.d("Notify", "Toast 弹出 " + text);

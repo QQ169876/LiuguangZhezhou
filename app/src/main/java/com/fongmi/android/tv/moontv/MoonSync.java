@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.moontv;
 
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.media3.common.C;
@@ -42,6 +43,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -65,6 +67,14 @@ public class MoonSync {
     private static final AtomicInteger failures = new AtomicInteger();
     private static final int MAX_FAIL = 3;
     private static ScheduledFuture<?> future;
+    /** 确定性失败（站点返回坏数据 / 配置没填）的冷却截止时刻：重试无用，后台别反复撞墙刷浮层。
+     *  与 WebDAV 同步同一套做法，避免只有一路安静、另一路还在刷提示。 */
+    private static final AtomicLong quietUntil = new AtomicLong();
+    private static final long QUIET_MS = 10 * 60 * 1000L;
+
+    private static void clearQuiet() {
+        quietUntil.set(0);
+    }
 
     public interface Listener {
         void done(boolean success, String message);
@@ -72,11 +82,13 @@ public class MoonSync {
 
     public static void boot() {
         if (!LowSpec.sync()) return;
+        clearQuiet();
         post(20);
     }
 
     /** 低配置模式：取消排队中的自动同步任务 */
     public static synchronized void shutdown() {
+        clearQuiet();
         cancel();
     }
 
@@ -112,6 +124,9 @@ public class MoonSync {
 
     private static void silent() {
         if (!LowSpec.sync()) return;
+        // 冷却中：上一趟撞的是站点返回坏数据 / 配置没填这类不会自愈的确定性错误，
+        // 10 分钟内别再空转重试、也别反复亮「同步失败」浮层（同 WebDAV）。
+        if (SystemClock.elapsedRealtime() < quietUntil.get()) return;
         if (!MoonSetting.isSyncable() || !MoonSetting.isAuto()) return;
         if (System.currentTimeMillis() - MoonSetting.getLast() < TimeUnit.MINUTES.toMillis(2)) {
             post(60); // 刚同步过，改到一分钟后补一次，别把这次的改动丢掉
@@ -131,8 +146,16 @@ public class MoonSync {
         } catch (Throwable e) {
             Log.w(TAG, "Auto sync failed", e);
             DebugLog.d("Sync", "影视站同步失败 " + e);
-            onFail();
-            SyncStatus.finish(R.string.sync_status_moontv, false);
+            if (SyncManager.isConnectFailure(e)) {
+                // 网络类失败能自愈：照常累计、亮一次失败浮层
+                onFail(e);
+                SyncStatus.finish(R.string.sync_status_moontv, false);
+            } else {
+                // 站点返回坏数据 / 配置没填：不是连不上，重试也没用，只亮这一次然后冷却
+                quietUntil.set(SystemClock.elapsedRealtime() + QUIET_MS);
+                DebugLog.d("Sync", "影视站自动同步冷却 10 分钟（确定性失败）：" + describe(e));
+                SyncStatus.finish(R.string.sync_status_moontv, false);
+            }
         } finally {
             busy.set(false);
         }
@@ -142,7 +165,10 @@ public class MoonSync {
      * 连续连不上就别再闷头重试：关掉自动同步并提示一声，
      * 让用户自己对一下站点地址、账号，确认没问题再手动开。
      */
-    private static synchronized void onFail() {
+    private static synchronized void onFail(Throwable e) {
+        // 只有连不上才算连续失败：站点返回坏数据、配置没填这些不该关掉自动同步。
+        // 与 WebDAV 同步共用同一判定（马先生 2026-12-03 TV 网盘日志定位）。
+        if (!SyncManager.isConnectFailure(e)) return;
         if (failures.incrementAndGet() < MAX_FAIL) return;
         failures.set(0);
         if (!MoonSetting.isAuto()) return;
@@ -166,6 +192,7 @@ public class MoonSync {
      * 每个账号各有一份账本，这里只动当前这个账号的，别的账号不受影响。
      */
     public static void resetBase() {
+        clearQuiet(); // 换了站点 / 账号，旧的错误状态作废，允许自动同步立刻重试
         Prefers.put(baseRecord(), "");
         Prefers.put(baseFavorite(), "");
         saveTomb(tombRecord(), new JSONObject());
@@ -281,7 +308,7 @@ public class MoonSync {
         } catch (Throwable e) {
             Log.w(TAG, "MoonTV action failed", e);
             String error = ResUtil.getString(R.string.moontv_fail) + " " + describe(e);
-            onFail();
+            // 手动同步失败只回显原因，不动连续失败计数、不关自动同步（同 WebDAV）。
             done(listener, false, error);
             return;
         } finally {
@@ -293,6 +320,7 @@ public class MoonSync {
             AliveBeat.fast(); // 死亡都发生在收尾后的几秒里，这段时间日志打细一点
         }
         failures.set(0);
+        clearQuiet(); // 手动同步跑通了，站点已恢复正常，自动同步不必再冷却
         String result = message;
         beat("结果已返回");
         done(listener, true, result);

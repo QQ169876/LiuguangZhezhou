@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.webdav;
 
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.fongmi.android.tv.App;
@@ -73,6 +74,15 @@ public class SyncManager {
     private static final AtomicInteger failures = new AtomicInteger();
     private static final AtomicLong playMark = new AtomicLong();
     private static final int MAX_FAIL = 3;
+    /** 确定性失败（云端文件读不出来 / 配置没填 / 没选方向）的冷却截止时刻：
+     *  这类错误重试一万次结果一样，后台别每 15~30 秒撞一次墙、还反复亮「同步失败」浮层。 */
+    private static final AtomicLong quietUntil = new AtomicLong();
+    private static final long QUIET_MS = 10 * 60 * 1000L;
+
+    /** 用户改了配置 / 手动同步成功：立刻解除冷却，让自动同步恢复 */
+    private static void clearQuiet() {
+        quietUntil.set(0);
+    }
     /** 老版本留下「旧账号归属标记」的一次性归位，只跑一次，不每次同步都改账本 */
     private static final String KEY_ADOPT = "webdav_owner_adopt_2";
     private static ScheduledFuture<?> future;
@@ -100,11 +110,13 @@ public class SyncManager {
 
     public static void boot() {
         if (!LowSpec.sync()) return;
+        clearQuiet();
         post(15);
     }
 
     /** 低配置模式：取消排队中的自动同步与播放期同步任务 */
     public static synchronized void shutdown() {
+        clearQuiet();
         cancel();
         stopPlayback();
     }
@@ -173,6 +185,9 @@ public class SyncManager {
 
     private static void silent() {
         if (!LowSpec.sync()) return;
+        // 冷却中：上一趟撞的是「云端文件损坏 / 配置没填」这种不会自愈的确定性错误，
+        // 10 分钟内别再空转重试，也别反复亮失败浮层。用户改配置或手动同步成功会立刻解除。
+        if (SystemClock.elapsedRealtime() < quietUntil.get()) return;
         // 定时任务排队时还开着同步，跑起来之前用户可能已经把地址清了/关了开关：再挡一次，
         // 空配置下绝不带着空地址去建连，也不碰本机记录。
         if (!WebDavSetting.isSyncable()) return;
@@ -190,8 +205,17 @@ public class SyncManager {
             SyncStatus.finish(R.string.sync_status_webdav, true);
         } catch (Throwable e) {
             Log.w(TAG, "Auto sync failed", e);
-            onFail();
-            SyncStatus.finish(R.string.sync_status_webdav, false);
+            if (isConnectFailure(e)) {
+                // 网络类失败能自愈：照常累计、亮一次失败浮层，交给 onFail 决定要不要关自动同步
+                onFail(e);
+                SyncStatus.finish(R.string.sync_status_webdav, false);
+            } else {
+                // 云端文件损坏 / 配置没填 / 没选方向：不是「连不上」，重试也没用。
+                // 只亮这一次浮层，然后冷却 10 分钟；期间 silent() 直接返回，不再撞墙、不再刷提示。
+                quietUntil.set(SystemClock.elapsedRealtime() + QUIET_MS);
+                DebugLog.d("Sync", "自动同步冷却 10 分钟（确定性失败，非网络问题）：" + describe(e));
+                SyncStatus.finish(R.string.sync_status_webdav, false);
+            }
         } finally {
             busy.set(false);
         }
@@ -200,8 +224,12 @@ public class SyncManager {
     /**
      * 连续连不上就别再闷头重试了：关掉自动同步并提示一声，
      * 让用户自己去设置里核对地址、账号，确认没问题再手动开。
+     * ⚠️ 只有「连不上」这一类才算数：云端文件损坏、配置没填、没选同步方向都是
+     * 数据/配置问题，重试一万次也一样，把它们当成连不上既会误报「请核对地址账号」，
+     * 还会把自动同步直接关掉，本机数据从此冻住（马先生 2026-12-03 TV 网盘日志定位）。
      */
-    private static synchronized void onFail() {
+    private static synchronized void onFail(Throwable e) {
+        if (!isConnectFailure(e)) return;
         if (failures.incrementAndGet() < MAX_FAIL) return;
         failures.set(0);
         if (!WebDavSetting.isAuto()) return;
@@ -212,10 +240,27 @@ public class SyncManager {
     }
 
     /**
+     * 是不是「连不上 / 服务器没正常响应」。沿整条 cause 链找网络类异常：
+     * WebDav 的 GET/PUT 失败、Auth failed、超时、DNS 解析失败等都是 IOException。
+     * 云端文件损坏、配置不全、同步方向没选这些抛的是普通 Exception，一律不算连不上。
+     * 影视站同步复用同一个判定，两边行为保持一致。
+     */
+    public static boolean isConnectFailure(Throwable e) {
+        for (Throwable t = e; t != null; ) {
+            if (t instanceof java.io.IOException) return true;
+            Throwable next = t.getCause();
+            if (next == t) break; // 防异常链自环
+            t = next;
+        }
+        return false;
+    }
+
+    /**
      * 换了同步地址、目录或账号：作废旧基线，
      * 下次同步按本机与云端两边最新的数据重新合并。
      */
     public static void resetBase() {
+        clearQuiet(); // 换了地址 / 账号 / 同步标识，旧的错误状态作废，允许自动同步立刻重试
         File file = getBaseline();
         if (file.exists()) file.delete();
     }
@@ -283,7 +328,9 @@ public class SyncManager {
         } catch (Throwable e) {
             Log.w(TAG, "WebDAV action failed", e);
             String error = ResUtil.getString(R.string.webdav_fail) + " " + describe(e);
-            onFail();
+            // 手动同步失败只把原因回显给用户，不动「连续失败」计数、更不关自动同步。
+            // 用户当场就看见提示、自己会重试；「连不上就关自动同步」是给后台静默重试
+            // 准备的防打扰机制，不该被设置页里连点几下触发（2026-12-03 TV 网盘日志）。
             done(listener, false, error);
             return;
         } finally {
@@ -291,6 +338,7 @@ public class SyncManager {
         }
         failures.set(0);
         dirty.set(false);
+        clearQuiet(); // 手动同步跑通了，云端文件已恢复正常，自动同步不必再冷却
         String result = message;
         done(listener, true, result);
     }
@@ -428,6 +476,19 @@ public class SyncManager {
         }
     }
 
+    /**
+     * 云端文件在、却解析不出来：先分清是「服务器回了网页 / 登录页」还是「同步文件真损坏」。
+     * 前者多半是地址填错或登录态失效，得给一句能照着排查的话；旧逻辑一律报「文件损坏、
+     * 已中止同步保护本机数据」，用户看着吓人又不知道该改哪里（2026-12-03 TV 网盘日志）。
+     */
+    private static Exception unreadable(String remote) {
+        int res;
+        if (remote == null || remote.trim().isEmpty()) res = R.string.webdav_remote_blank;
+        else if (WebDavData.looksLikeWebPage(remote)) res = R.string.webdav_not_json;
+        else res = R.string.webdav_corrupt;
+        return new Exception(ResUtil.getString(res));
+    }
+
     private static String doSync() throws Exception {
         check();
         Owner.touch();
@@ -438,7 +499,7 @@ public class SyncManager {
         WebDavData remoteData = remote == null ? null : WebDavData.from(remote);
         // 文件在、内容却读不出来（多半是服务器覆盖写不截断留下的旧尾巴）：
         // 不能当成「文件不存在」静默回退成空数据，更不能拿空数据去合并、再把空文件写回云端。
-        if (remote != null && remoteData == null) throw new Exception(ResUtil.getString(R.string.webdav_corrupt));
+        if (remote != null && remoteData == null) throw unreadable(remote);
         WebDavData baseData = readBaseline();
         WebDavData localData = participate(false, bookRecord, bookFavorite);
         if (remoteData == null) remoteData = baseData == null ? WebDavData.empty() : WebDavData.from(baseData.toJson());
@@ -490,7 +551,7 @@ public class SyncManager {
         String remote = WebDav.get(url);
         if (remote == null) throw new Exception("Remote file not found");
         WebDavData remoteData = WebDavData.from(remote);
-        if (remoteData == null) throw new Exception(ResUtil.getString(R.string.webdav_corrupt));
+        if (remoteData == null) throw unreadable(remote);
         // 「云端覆盖本机」是整库清空再填入：云端文件合法却一条数据都没有时，
         // 十有八九是别的设备写坏/写空的，先把本机数据保住，别让用户点一下就全没了。
         if (WebDavData.noMedia(remoteData) && localHasData()) throw new Exception(ResUtil.getString(R.string.webdav_remote_blank));

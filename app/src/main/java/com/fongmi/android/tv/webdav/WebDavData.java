@@ -69,7 +69,30 @@ public class WebDavData {
                 return item;
             }
         }
+        // 解析不出来时留一行「形态」线索，方便从网盘日志判断是服务器回了 HTML/登录页、
+        // JSON 缺 data 字段、还是带尾巴但截断仍失败。同步文件里有观看记录和收藏，
+        // 这里绝不写入任何内容片段、也不写首字符原文，只记长度与类别。
+        String t = json.trim();
+        String shape = t.startsWith("<") ? "HTML/XML" : t.startsWith("{") ? "JSON对象" : t.startsWith("[") ? "JSON数组" : "其它";
+        DebugLog.d("Sync", "云端同步文件解析失败：长度=" + json.length() + " 形态=" + shape
+                + " BOM=" + json.startsWith("\uFEFF") + " 可截出首个对象=" + (head != null)
+                + " 截断后长度=" + (head == null ? 0 : head.length()));
         return null;
+    }
+
+    /**
+     * 读回来的东西是不是「网页」而不是同步文件：地址填错、登录态失效、反代拦截页时，
+     * WebDAV 常常回 HTTP 200 + 一段 HTML，旧逻辑一律当成「云端文件损坏，已中止保护本机数据」，
+     * 既吓人又让用户无从下手。这里只判形态，绝不记录内容（里面有账号相关的页面文本）。
+     */
+    public static boolean looksLikeWebPage(String json) {
+        if (json == null) return false;
+        String t = json.trim();
+        if (t.startsWith("\uFEFF")) t = t.substring(1).trim();
+        if (t.isEmpty()) return false;
+        String low = t.substring(0, Math.min(t.length(), 256)).toLowerCase(java.util.Locale.US);
+        return low.startsWith("<!doctype") || low.startsWith("<html") || low.startsWith("<?xml")
+                || (low.startsWith("<") && (low.contains("<html") || low.contains("<head") || low.contains("<body")));
     }
 
     private static WebDavData parse(String json) {

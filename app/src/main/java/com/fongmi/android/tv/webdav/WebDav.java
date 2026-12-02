@@ -3,6 +3,7 @@ package com.fongmi.android.tv.webdav;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.fongmi.android.tv.utils.DebugLog;
 import com.github.catvod.net.interceptor.FailoverInterceptor;
 
 import java.io.IOException;
@@ -97,15 +98,46 @@ public class WebDav {
         }
     }
 
+    /**
+     * 读云端同步文件。
+     *
+     * 网盘前面挂着 CDN / 反代，GET 不带 no-cache 就可能拿到缓存下来的旧文件，甚至缓存下来的
+     * 错误页、登录页：HTTP 200 + 一段网页，客户端当成同步文件去解，解不开就报「云端同步文件损坏，
+     * 已中止同步保护本机数据」（2026-12-03 TV 日志里 8 秒连弹 4 次就是这个）。
+     * 更麻烦的是写文件后的回读校验：拿到缓存旧内容会误判成「服务器覆盖写没截断」，进而删文件重传，
+     * 反而把云端文件写坏，下次同步又读到坏的，一直在原地打转。
+     * 影视站那路 MoonApi 早就加了 no-cache + 时间戳，这里对齐：请求头和时间戳双保险。
+     * 实测时间戳拼在 query 上服务器照常返回同一份文件，不会被当成新路径。
+     *
+     * 另外补一行形态诊断：以后再出问题，网盘日志能直接看出服务器回了什么（状态码、类型、
+     * 长度、是不是网页、有没有被重定向），不用只对着一句笼统的「文件损坏」猜。
+     * 只记长度和类别，绝不写同步文件内容——里面有观看记录、收藏和偏好设置。
+     */
     @Nullable
     public static String get(String url) throws IOException {
-        try (Response response = client.newCall(prepare(url).get().build()).execute()) {
+        String target = url.concat(url.contains("?") ? "&" : "?").concat("_t=").concat(String.valueOf(System.currentTimeMillis()));
+        Request request = prepare(url).get()
+                .url(target)
+                .addHeader("Cache-Control", "no-cache")
+                .addHeader("Pragma", "no-cache")
+                .build();
+        try (Response response = client.newCall(request).execute()) {
             int code = response.code();
             if (code == 404) return null;
             if (code == 401 || code == 403) throw new IOException("Auth failed (" + code + ")");
             if (!response.isSuccessful()) throw new IOException("GET failed (" + code + ")");
             if (response.body() == null) return null;
-            return response.body().string();
+            String body = response.body().string();
+            String type = response.header("Content-Type", "-");
+            String trim = body.trim();
+            String shape = trim.isEmpty() ? "空文件" : WebDavData.looksLikeWebPage(body) ? "网页或登录页"
+                    : trim.startsWith("{") ? "JSON对象" : trim.startsWith("[") ? "JSON数组" : "其它内容";
+            String landed = response.request().url().toString();
+            boolean redirected = !landed.equals(target);
+            DebugLog.d("Sync", "云端 GET：HTTP " + code + " 类型=" + type + " 长度=" + body.length()
+                    + " 形态=" + shape + " 重定向=" + redirected
+                    + (redirected ? " 落点域名=" + response.request().url().host() : ""));
+            return body;
         }
     }
 
