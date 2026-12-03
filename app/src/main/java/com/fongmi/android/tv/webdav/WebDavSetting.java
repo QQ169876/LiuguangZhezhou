@@ -157,7 +157,7 @@ public class WebDavSetting {
     }
 
     public static boolean isSyncable() {
-        if (com.fongmi.android.tv.setting.LowSpec.sync()) return false; // 低配置：WebDAV 同步整条链停用
+        if (!com.fongmi.android.tv.setting.LowSpec.sync()) return false; // 低配置：WebDAV 同步整条链停用
         return isEnabled() && isValid();
     }
 

@@ -300,7 +300,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
      * 本地插入的消息 mine=true；补拉/广播回来的按 payload.dev 比对本机持久化 deviceId，
      * 这样从服务端历史里拉回的自己消息也仍然靠右。
      */
-    private static boolean isMine(ChatMessage m, String plain) {
+    public static boolean isMine(ChatMessage m, String plain) {
         if (m.mine) return true;
         try {
             String dev = new org.json.JSONObject(plain).optString("dev", "");

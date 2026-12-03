@@ -1,8 +1,12 @@
 package com.fongmi.android.tv.chat;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.Matrix;
+import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,6 +17,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ScaleGestureDetector;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -30,6 +35,10 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
 import com.bumptech.glide.Glide;
+import com.bumptech.glide.load.DataSource;
+import com.bumptech.glide.load.engine.GlideException;
+import com.bumptech.glide.request.RequestListener;
+import com.bumptech.glide.request.target.Target;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.utils.Util;
 
@@ -69,7 +78,6 @@ public class ChatMediaActivity extends AppCompatActivity {
 
     private ExoPlayer player;
     private PlayerView playerView;
-    private float zoom = 1f;
     private boolean videoMode;
     private View topBar;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -131,39 +139,212 @@ public class ChatMediaActivity extends AppCompatActivity {
         }
     }
 
-    /** 图片：全屏完整显示，双击放大 / 还原，单击关闭 */
+    /**
+     * 图片：全屏完整显示，支持双指缩放、单指 / 双指拖动查看细节，双击放大 / 还原，单击关闭。
+     * 缩放和平移都走同一份 Matrix，避免「放大了却拖不动」或者拖出屏幕露出大片黑边。
+     */
     private void buildImage(FrameLayout root, File file) {
-        ImageView image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ZoomImageView image = new ZoomImageView(this, this::finish);
         root.addView(image, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
         try {
-            Glide.with(this).load(file).fitCenter().into(image);
+            // 按屏幕两倍解码（封顶 3000）：默认只解到屏幕尺寸，放大 2~3 倍看细节会糊
+            int maxSide = Math.min(3000, Math.max(getResources().getDisplayMetrics().widthPixels,
+                    getResources().getDisplayMetrics().heightPixels) * 2);
+            Glide.with(this).load(file).override(maxSide, maxSide).listener(new RequestListener<Drawable>() {
+                @Override
+                public boolean onLoadFailed(GlideException e, Object model, Target<Drawable> target, boolean isFirstResource) {
+                    return false;
+                }
+
+                @Override
+                public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target,
+                                               DataSource dataSource, boolean isFirstResource) {
+                    image.onDrawableReady(resource);
+                    return false; // 交给 Glide 正常把图片设置到 ImageView
+                }
+            }).into(image);
         } catch (Exception ignored) {
         }
-        final GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            @Override
-            public boolean onDown(MotionEvent e) {
-                return true;
-            }
+    }
 
-            @Override
-            public boolean onDoubleTap(MotionEvent e) {
-                zoom = zoom > 1f ? 1f : 2.2f;
-                image.animate().scaleX(zoom).scaleY(zoom).setDuration(180).start();
-                return true;
-            }
+    /**
+     * 纯代码的可缩放图片视图（手机 / TV / legacy 共用）：
+     * 以 FIT_CENTER 的初始矩阵为基准，双击或双指缩放都围绕手势焦点进行，
+     * 拖动按「所有手指的中心位移」计算，因此单指和双指都能平移；
+     * 每次变换后夹一次边界：图片小于屏幕时居中，大于屏幕时不许拖出黑边。
+     */
+    private static class ZoomImageView extends ImageView implements View.OnTouchListener,
+            ScaleGestureDetector.OnScaleGestureListener {
 
-            @Override
-            public boolean onSingleTapConfirmed(MotionEvent e) {
-                finish();
-                return true;
+        private static final float MAX_SCALE = 5f;
+        private static final float DOUBLE_TAP_SCALE = 2.5f;
+        private final Matrix matrix = new Matrix();
+        private final float[] values = new float[9];
+        private final RectF rect = new RectF();
+        private final GestureDetector tap;
+        private final ScaleGestureDetector scale;
+        private final Runnable onExit;
+        private float baseScale = 1f;
+        private int dw, dh;
+        private float lastX, lastY;
+        private boolean dragging;
+
+        ZoomImageView(Context ctx, Runnable onExit) {
+            super(ctx);
+            this.onExit = onExit;
+            setScaleType(ScaleType.MATRIX);
+            setBackgroundColor(Color.BLACK);
+            tap = new GestureDetector(ctx, new GestureDetector.SimpleOnGestureListener() {
+                @Override
+                public boolean onDown(MotionEvent e) {
+                    return true;
+                }
+
+                @Override
+                public boolean onDoubleTap(MotionEvent e) {
+                    float cur = currentScale();
+                    float target = cur > baseScale * 1.05f ? baseScale : baseScale * DOUBLE_TAP_SCALE;
+                    zoomTo(target / cur, e.getX(), e.getY());
+                    return true;
+                }
+
+                @Override
+                public boolean onSingleTapConfirmed(MotionEvent e) {
+                    // 放大查看细节时轻点一下不该把页面关掉；还原到原始大小后单击才关闭
+                    if (currentScale() <= baseScale * 1.02f && onExit != null) onExit.run();
+                    return true;
+                }
+            });
+            scale = new ScaleGestureDetector(ctx, this);
+            setOnTouchListener(this);
+        }
+
+        /** Glide 解码完成后告知图片真实尺寸，等布局稳定再算初始矩阵 */
+        void onDrawableReady(Drawable d) {
+            if (d == null) return;
+            dw = d.getIntrinsicWidth();
+            dh = d.getIntrinsicHeight();
+            if (dw <= 0 || dh <= 0) {
+                // 个别 Drawable 拿不到固有尺寸（-1），这时不能留在 MATRIX（只会画出左上角一小块），
+                // 退回系统自适应缩放，手势缩放能力相应不启用，但至少图是完整可见的
+                setScaleType(ScaleType.FIT_CENTER);
+                return;
             }
-        });
-        image.setOnTouchListener((v, ev) -> {
-            detector.onTouchEvent(ev);
+            post(this::reset);
+        }
+
+        private void reset() {
+            if (dw <= 0 || dh <= 0 || getWidth() <= 0 || getHeight() <= 0) return;
+            baseScale = Math.min(getWidth() / (float) dw, getHeight() / (float) dh);
+            matrix.setScale(baseScale, baseScale);
+            matrix.postTranslate((getWidth() - dw * baseScale) / 2f, (getHeight() - dh * baseScale) / 2f);
+            setScaleType(ScaleType.MATRIX);
+            apply();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            if (w != oldw || h != oldh) reset(); // 旋转 / 分屏后重新贴合
+        }
+
+        private float currentScale() {
+            matrix.getValues(values);
+            return values[Matrix.MSCALE_X];
+        }
+
+        private void zoomTo(float factor, float fx, float fy) {
+            if (factor <= 0 || Float.isNaN(factor) || Float.isInfinite(factor)) return;
+            float cur = currentScale();
+            if (cur <= 0) return;
+            float want = Math.max(baseScale, Math.min(baseScale * MAX_SCALE, cur * factor));
+            matrix.postScale(want / cur, want / cur, fx, fy);
+            if (want <= baseScale * 1.001f) reset(); // 缩回原始大小就回到居中
+            else apply();
+        }
+
+        private void apply() {
+            clamp();
+            setImageMatrix(matrix);
+            invalidate();
+        }
+
+        /** 夹边界：小图居中，大图四边不许进到屏幕里露黑边 */
+        private void clamp() {
+            if (dw <= 0 || dh <= 0) return;
+            rect.set(0, 0, dw, dh);
+            matrix.mapRect(rect);
+            float vw = getWidth(), vh = getHeight();
+            float dx = 0, dy = 0;
+            if (rect.width() <= vw) dx = (vw - rect.width()) / 2f - rect.left;
+            else if (rect.left > 0) dx = -rect.left;
+            else if (rect.right < vw) dx = vw - rect.right;
+            if (rect.height() <= vh) dy = (vh - rect.height()) / 2f - rect.top;
+            else if (rect.top > 0) dy = -rect.top;
+            else if (rect.bottom < vh) dy = vh - rect.bottom;
+            matrix.postTranslate(dx, dy);
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent ev) {
+            tap.onTouchEvent(ev);
+            scale.onTouchEvent(ev);
+            int action = ev.getActionMasked();
+            int count = ev.getPointerCount();
+            float cx = 0, cy = 0;
+            for (int i = 0; i < count; i++) {
+                cx += ev.getX(i);
+                cy += ev.getY(i);
+            }
+            cx /= count;
+            cy /= count;
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                lastX = cx;
+                lastY = cy;
+                dragging = true;
+            } else if (action == MotionEvent.ACTION_MOVE && dragging) {
+                // 按「所有手指的中心位移」平移：单指拖动、双指拖动都生效。
+                // 双指缩放时中心基本不动，位移接近 0；混合手势（一边缩放一边移动）则自然叠加，
+                // 焦点由 onScale 负责、整体平移由这里负责，两者不冲突。
+                matrix.postTranslate(cx - lastX, cy - lastY);
+                lastX = cx;
+                lastY = cy;
+                apply();
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                // 抬起一根手指后重设中心基准，避免剩余手指导致图片突然跳一下
+                int skip = ev.getActionIndex();
+                float sx = 0, sy = 0, n = 0;
+                for (int i = 0; i < count; i++) {
+                    if (i == skip) continue;
+                    sx += ev.getX(i);
+                    sy += ev.getY(i);
+                    n++;
+                }
+                if (n > 0) {
+                    lastX = sx / n;
+                    lastY = sy / n;
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                dragging = false;
+            }
             return true;
-        });
+        }
+
+        @Override
+        public boolean onScale(ScaleGestureDetector d) {
+            zoomTo(d.getScaleFactor(), d.getFocusX(), d.getFocusY());
+            return true;
+        }
+
+        @Override
+        public boolean onScaleBegin(ScaleGestureDetector d) {
+            return true;
+        }
+
+        @Override
+        public void onScaleEnd(ScaleGestureDetector d) {
+        }
     }
 
     /** 顶栏：标题 + 关闭键。图片模式常显并默认聚焦；视频模式几秒后自动隐藏，按键再唤出 */

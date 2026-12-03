@@ -94,6 +94,11 @@ public class App extends Application implements Application.ActivityLifecycleCal
     public void onCreate() {
         super.onCreate();
         Notify.createChannel();
+        // 锁屏语音键（仅手机端）：按本机三个开关对齐监听形态，默认「仅 APP 运行期间有效」，
+        // 不启任何 Service、不自启；只有用户开过「后台常驻服务」才恢复常驻前台服务。
+        // sync 内部先判 Util.isMobile()，TV 端直接返回；再判 LowSpec.chat()，低配模式关掉交流时不监听。
+        // 后台启动前台服务若被系统限制（安卓 12+），sync 里已兜住异常，下次进设置页或开机广播会补上。
+        com.fongmi.android.tv.chat.ChatLockService.sync(this);
         registerActivityLifecycleCallbacks(this);
         SyncStatus.install(this); // 同步状态浮层要跟着页面走，先挂上生命周期
         Updater.prewarm(); // 版本检测提前：先悄悄探一次版本文件，等进首页要检查更新时直接出结果

@@ -407,6 +407,7 @@ public class ChatManager {
         n += ChatMedia.clearAll(App.get());
         n += ChatVoicePlayer.clearDecoded(App.get());
         ChatConfig.clearUnread();
+        ChatLockSignal.clear(null); // 锁屏页的红点 / 自动切频道信号也跟着清，别留已删记录的幽灵红点
         // 在途历史回包会把刚清空的库又填回来：先丢请求、再短暂屏蔽过期回包
         ChatClient.get().dropPendingHistory(2000);
         ChatEvent.cleared();
@@ -448,6 +449,7 @@ public class ChatManager {
         n += ChatMedia.deleteFiles(App.get(), ids);
         n += ChatVoicePlayer.deleteDecoded(App.get(), ids);
         ChatDatabase.get().dao().clear(room);
+        ChatLockSignal.clear(channel); // 该频道锁屏红点一并清掉
         // 只丢该房间的在途历史回包，避免清空后又被旧回包填回；其它频道照常补拉
         ChatClient.get().dropPendingHistory(room, 2000);
         if (notify) ChatEvent.cleared(channel);

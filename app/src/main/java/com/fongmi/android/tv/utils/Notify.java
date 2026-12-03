@@ -38,6 +38,11 @@ public class Notify {
     public static final String CHAT = "chat_v2";
     public static final int ID = 9527;
     public static final int CHAT_ID = 9528;
+    /** 锁屏语音键（仅手机端）：常驻前台服务用低重要性静默渠道，亮屏拉起锁屏页用高重要性静默渠道 */
+    public static final String CHAT_LOCK_FG = "chat_lock_fg";
+    public static final String CHAT_LOCK_WAKE = "chat_lock_wake";
+    public static final int CHAT_LOCK_FG_ID = 9529;
+    public static final int CHAT_LOCK_WAKE_ID = 9530;
     private AlertDialog mDialog;
     private Toast mToast;
     /** 每种文案各自的「上次弹出时刻」：同一条错误被多个同步任务接连回调时，别刷屏。
@@ -65,8 +70,27 @@ public class Notify {
             ch.setSound(null, null);   // 提示音由 ChatTone 控制，渠道静音，避免与系统默认音双响
             ch.enableVibration(false);
             nm.createNotificationChannel(ch);
+            // 锁屏语音键（仅手机端）：常驻前台服务的通知尽量不打扰（LOW + 静音）；
+            // 亮屏拉起锁屏页那条必须 HIGH 才能以全屏 Intent 在锁屏上弹出，但同样静音、不震动。
+            // TV 端没有这个功能，连渠道都不创建，免得系统通知设置里多出两条永远用不到的项。
+            if (Util.isMobile()) {
+                NotificationChannel fg = new NotificationChannel(CHAT_LOCK_FG, "锁屏语音键（后台）", NotificationManager.IMPORTANCE_LOW);
+                fg.setSound(null, null);
+                fg.enableVibration(false);
+                fg.setDescription("仅在交流设置里打开「后台常驻服务」后才会出现，用于保持亮屏监听；可随时关闭");
+                nm.createNotificationChannel(fg);
+                NotificationChannel wake = new NotificationChannel(CHAT_LOCK_WAKE, "锁屏语音键（亮屏）", NotificationManager.IMPORTANCE_HIGH);
+                wake.setSound(null, null);
+                wake.enableVibration(false);
+                wake.setDescription("锁屏状态下点亮屏幕时显示语音按键");
+                nm.createNotificationChannel(wake);
+            }
         } else {
             notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("交流消息").build());
+            if (Util.isMobile()) {
+                notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT_LOCK_FG, NotificationManagerCompat.IMPORTANCE_LOW).setName("锁屏语音键（后台）").build());
+                notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT_LOCK_WAKE, NotificationManagerCompat.IMPORTANCE_HIGH).setName("锁屏语音键（亮屏）").build());
+            }
         }
         // 冷启动就把两个内置提示音装进 SoundPool：load 是异步的，等第一条消息来再初始化会漏掉第一声
         prewarmChatTone();
@@ -119,12 +143,16 @@ public class Notify {
      * （渠道声音创建后不可改，且会和这里双响）。都用 22050Hz / 单声道 / 16bit PCM WAV，
      * 不依赖系统提示音（盒子/电视上系统提示音常常是静音或没有），也不引入 AAC 解码差异。
      *
-     * ① 「光光·温柔」chat_guangguang.wav：764/765 已上线的默认音，约 0.65 秒；
-     * ② 「奶声猫叫」chat_meow.wav：马先生 2026-12-03 改选的 v3「更细更奶」备选音，
-     *    约 0.38 秒，取 v3 无损源 WAV（与「喵-奶声更细-v3.m4a」相关系数 0.9992），
-     *    不经 AAC 二次损失；默认仍是「光光·温柔」。
+     * ① 「一声光」chat_guangguang.wav：默认音。原音频是 0.65 秒两声「咣咣」，按马先生
+     *    2026-12-03 要求裁成一声（0.33 秒，保留原音色与电平，只取第一个音节）。文件名 /
+     *    TONE_GUANGGUANG 值沿用不改，老设置与同步包里的 "guangguang" 依旧有效。
+     * ② 「奶声猫叫」chat_meow.wav：备选音，约 0.38 秒，取 v3 无损源 WAV。
      *
-     * 选哪个由 ChatConfig.tone() 决定；响不响完全由 ChatClient.notifyGlobal 判断
+     * 另外加载了第三个短音 chat_ptt.wav（对讲机「滴」，约 0.08 秒），它不是新消息提示音，
+     * 由 playVoiceSep() 供 ChatVoicePlayer 在自动播放 / 连播语音之间使用，两套互不干扰。
+     * 因此 SoundPool 的 maxStreams 提到 2，提示音与间隔音先后响起时不会互相顶掉。
+     *
+     * 选哪个提示音由 ChatConfig.tone() 决定；响不响完全由 ChatClient.notifyGlobal 判断
      * （交流页前台不调用 = 自动静音，全屏播放静音另算）。
      */
     private static class Tone {
@@ -132,6 +160,7 @@ public class Notify {
         final SoundPool pool;
         final int guangguang;
         final int meow;
+        final int sep;
         /** SoundPool.load 是异步的，按 sampleId 分别记录，未加载完就跳过播放而不是哑掉后报错 */
         final Map<Integer, Boolean> loaded = new ConcurrentHashMap<>();
 
@@ -139,8 +168,9 @@ public class Notify {
             SoundPool p = null;
             int g = 0;
             int m = 0;
+            int s = 0;
             try {
-                p = new SoundPool.Builder().setMaxStreams(1)
+                p = new SoundPool.Builder().setMaxStreams(2)
                         .setAudioAttributes(new AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -149,16 +179,18 @@ public class Notify {
                 p.setOnLoadCompleteListener((sp, sampleId, status) -> loaded.put(sampleId, status == 0));
                 g = p.load(App.get(), R.raw.chat_guangguang, 1);
                 m = p.load(App.get(), R.raw.chat_meow, 1);
+                s = p.load(App.get(), R.raw.chat_ptt, 1);
             } catch (Throwable t) {
                 DebugLog.d("Notify", "提示音初始化失败 " + t);
             }
             pool = p;
             guangguang = g;
             meow = m;
+            sep = s;
         }
     }
 
-    /** 提前把两个内置提示音装进 SoundPool：避免第一条新消息 / 第一次试听赶上异步加载未完而不响 */
+    /** 提前把内置短音装进 SoundPool：避免第一条新消息 / 第一次试听 / 第一声「滴」赶上异步加载未完而不响 */
     public static void prewarmChatTone() {
         try {
             Tone t = Tone.INSTANCE;
@@ -174,8 +206,8 @@ public class Notify {
 
     /**
      * 指定音源播放：交流设置页试听用，哪怕还没保存也能先听。
-     * 猫叫源 RMS 约为「光光」的 3.8 倍，播放增益相应下调，切换音源时不会突然变吵、
-     * 也不会盖过影片声音；「光光」保持原电平不变。
+     * 猫叫源 RMS 约为「一声光」的 3.8 倍，播放增益相应下调，切换音源时不会突然变吵、
+     * 也不会盖过影片声音；「一声光」保持原电平不变。
      */
     public static void playChatTone(String kind) {
         try {
@@ -186,6 +218,23 @@ public class Notify {
             if (!Boolean.TRUE.equals(t.loaded.get(id))) return;
             float vol = meow ? 0.35f : 1f;
             t.pool.play(id, vol, vol, 1, 0, 1f);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 自动播放 / 连播语音的「对讲机间隔音」：短促一声「滴」（约 0.13 秒有效音，主频约 1kHz，
+     * 300~3000Hz 通信窄带，带按键瞬态），模拟按下对讲机 PTT 键的通话许可音。
+     * 由 ChatVoicePlayer 在自动播放的语音开播前、以及连播切到下一条之前调用，滴完直接播语音；
+     * 手动点开的语音不调用。它与新消息提示音（一声「光」/ 猫叫）是两套独立的东西：
+     * 不受 ChatConfig.msgTone() / tone() 开关控制，也不参与交流设置的同步。
+     */
+    public static void playVoiceSep() {
+        try {
+            Tone t = Tone.INSTANCE;
+            if (t.pool == null) return;
+            if (!Boolean.TRUE.equals(t.loaded.get(t.sep))) return;
+            t.pool.play(t.sep, 0.85f, 0.85f, 1, 0, 1f);
         } catch (Throwable ignored) {
         }
     }

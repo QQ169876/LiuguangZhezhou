@@ -1,10 +1,18 @@
 package com.fongmi.android.tv.chat;
 
 import com.fongmi.android.tv.setting.LowSpec;
+import android.Manifest;
 import android.app.Activity;
+import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,6 +26,8 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
@@ -32,6 +42,8 @@ import java.util.List;
  * APP 整体设置里的「交流设置」和交流窗口右上角的「设置」都指向这里，避免两处各写一份。
  */
 public class ChatSettingActivity extends AppCompatActivity {
+
+    private static final int REQ_LOCK_PERM = 2003;
 
     public static void start(Activity activity) {
         if (!LowSpec.chat()) { LowSpec.block(activity); return; }
@@ -51,6 +63,20 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox noVoiceFullBox;
     private TextView voiceHint;
     private CheckBox badgeBox;
+    /** 锁屏界面显示语音键：仅手机端有，TV 端恒为 null，所有读写都要判空 */
+    private CheckBox lockBox;
+    private TextView lockHint;
+    /** 后台常驻服务 / 开机自动启动：两个默认全关的可选能力，同样仅手机端有 */
+    private CheckBox lockFgBox;
+    private CheckBox lockBootBox;
+    private TextView lockModeHint;
+    /** 副选项「在锁屏界面显示消息」：依赖上面的主开关，主开关关时置灰；仅手机端有 */
+    private CheckBox lockMsgBox;
+    /** 开关联动时 setChecked 会回调自己的 listener，用标志位防递归 */
+    private boolean lockLinking;
+    private boolean lockModeLinking;
+    /** 用户是否手动动过锁屏这一组开关：没动过才允许 onResume 用持久化的值纠正 UI */
+    private boolean lockTouched;
     private final List<View> focusables = new ArrayList<>();
 
     @Override
@@ -78,6 +104,22 @@ public class ChatSettingActivity extends AppCompatActivity {
         super.onResume();
         // 进交流设置同样撤掉通知栏里的交流提醒，和打开聊天页保持一致
         com.fongmi.android.tv.utils.Notify.cancelChat();
+        // 常驻通知上的「关闭锁屏语音键」动作会直接改配置；用户没在本页动过开关时，
+        // 回到本页按持久化值纠正整组 UI。动过就不再覆盖，否则申请权限弹框回来会把
+        // 用户还没保存的勾选弹回去。
+        if (lockBox != null && !lockTouched) {
+            lockLinking = true;
+            lockModeLinking = true;
+            setCheckedQuiet(lockBox, ChatConfig.lockVoice());
+            setCheckedQuiet(lockMsgBox, ChatConfig.showLockMessage());
+            setCheckedQuiet(lockFgBox, ChatConfig.lockForeground());
+            setCheckedQuiet(lockBootBox, ChatConfig.lockBoot());
+            lockLinking = false;
+            lockModeLinking = false;
+        }
+        // 从系统设置页（通知 / 全屏通知 / 电池优化 / 自启动）返回时刷新一遍状态说明
+        updateLockMode();
+        updateLockHint();
     }
 
     private View buildUI() {
@@ -129,11 +171,11 @@ public class ChatSettingActivity extends AppCompatActivity {
         addSection(root, "消息通知设置");
         notifyBox = addCheck(root, "新消息通知（交流页外弹出系统通知）", ChatConfig.notifyOnPlay());
         toneBox = addCheck(root, "新消息提示音（交流页打开时自动静音）", ChatConfig.msgTone());
-        // 音源选择：默认仍是已上线的「光光·温柔」，猫叫只作备选，升级后行为不突变
+        // 音源选择：默认「一声光」（原两声「咣咣」已裁成一声），猫叫只作备选
         pendingTone = ChatConfig.tone();
         tonePickBtn = addButton(root, toneLabel(), v -> chooseTone());
         addButton(root, "试听当前提示音", v -> com.fongmi.android.tv.utils.Notify.playChatTone(pendingTone));
-        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「光光·温柔」，备选「奶声猫叫」（0.38 秒）。选中后可直接试听，保存后生效；此选择参与局域网 / WebDAV 同步。关掉上面的「新消息提示音」总开关则任何音都不响。");
+        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「一声光」（0.33 秒，原来两声「咣咣」已按您的要求改成一声），备选「奶声猫叫」（0.38 秒）。选中后可直接试听，保存后生效；此选择参与局域网 / WebDAV 同步。关掉上面的「新消息提示音」总开关则任何音都不响。自动播放语音时那声对讲机「滴」是另一套，见下面「自动播放语音设置」。");
         muteFullBox = addCheck(root, "全屏播放时新消息静音", ChatConfig.muteFullscreen());
         overlayBox = addCheck(root, "播放时显示交流浮层", ChatConfig.overlayOnPlay());
         addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。「全屏播放时新消息静音」只静提示音，不管通知横幅 / 浮层 / 未读角标，也不决定语音消息要不要自动播放（那由下面「自动播放语音消息」单独控制），两者互不影响。");
@@ -142,8 +184,46 @@ public class ChatSettingActivity extends AppCompatActivity {
         autoVoiceBox = addCheck(root, "自动播放语音消息（任何状态下）", ChatConfig.autoPlayVoice());
         noVoiceFullBox = addCheck(root, "全屏观影时不自动播放语音消息", ChatConfig.noAutoVoiceFullscreen());
         voiceHint = addHint(root, "");
-        // 两级开关不是并列关系：总开关关时例外项无意义，置灰并明确说明，避免用户以为勾了就生效
-        autoVoiceBox.setOnCheckedChangeListener((button, checked) -> updateVoiceHint());
+        addButton(root, "试听对讲机「滴」（自动播放语音的间隔音）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep());
+        addHint(root, "自动播放的语音消息会先响一声短促的对讲机「滴」，然后直接播语音；连续播放时这声「滴」就是两条语音之间的分隔，像对讲机换人说话。手动点开的语音不响。它与上面的「新消息提示音」互不影响，也不参与同步。");
+        // 两级开关不是并列关系：总开关关时例外项无意义，置灰并明确说明，避免用户以为勾了就生效。
+        // 另外「锁屏语音键」依赖这个总开关：关掉它就必须连带关闭锁屏键，否则功能会静默失效。
+        autoVoiceBox.setOnCheckedChangeListener((button, checked) -> {
+            updateVoiceHint();
+            if (lockLinking || lockBox == null) return;
+            if (!checked && lockBox.isChecked()) {
+                lockLinking = true;
+                lockBox.setChecked(false);
+                lockLinking = false;
+                Toast.makeText(this, "已同时关闭「锁屏界面显示语音键」", Toast.LENGTH_SHORT).show();
+            }
+            updateLockMode();
+            updateLockHint();
+        });
+
+        // 锁屏界面：仅手机端。TV 盒子没有亮屏/锁屏这套交互，整个小节都不显示。
+        if (!tv) {
+            addSection(root, "锁屏界面（仅手机端）");
+            lockBox = addCheck(root, "锁屏界面显示语音键", ChatConfig.lockVoice());
+            lockBox.setOnCheckedChangeListener((button, checked) -> onLockVoiceToggle(checked));
+            lockHint = addHint(root, "");
+
+            // 副选项：在锁屏界面显示消息
+            lockMsgBox = addCheck(root, "在锁屏界面显示消息", ChatConfig.showLockMessage());
+            lockMsgBox.setOnCheckedChangeListener((button, checked) -> onLockMsgToggle(checked));
+            addHint(root, "打开后，锁屏页上半部约 2/3 会显示所选频道最近消息（字体略放大），下半部仍是那个大圆形语音键；关掉时上半部只留大字频道选择，页面最简单。锁屏上会明文显示聊天内容，任何点亮屏幕的人都看得到，介意请保持关闭。有新消息的频道会带红点 / 数字，点亮屏幕时优先自动切到最新来消息的频道。");
+
+            // 后台与开机：两项默认全关。本 APP 的交流只是辅助功能，多数人不需要常驻服务 / 开机自启。
+            addSection(root, "后台与开机（默认全关，按需开启）");
+            lockFgBox = addCheck(root, "后台常驻服务（任何时刻亮屏都能弹）", ChatConfig.lockForeground());
+            lockBootBox = addCheck(root, "开机自动启动（重启后自动恢复）", ChatConfig.lockBoot());
+            lockModeHint = addHint(root, "");
+            lockFgBox.setOnCheckedChangeListener((button, checked) -> onLockFgToggle(checked));
+            lockBootBox.setOnCheckedChangeListener((button, checked) -> onLockBootToggle(checked));
+
+            addButton(root, "锁屏界面：权限与后台设置", v -> checkLockSpecialPermissions());
+            addHint(root, "开启后，手机锁屏状态下点亮屏幕会直接出现锁屏页：下半截一个大圆形麦克风按钮，按住说话、松手发到当前频道；上半部是大字频道选择，可左右滑动 / 点击切换，也能用「＋」选择或输入新频道。它依赖「自动语音播报」（即上面的「自动播放语音消息（任何状态下）」）：勾选时会提示并自动帮您打开，之后关掉播报也会连带关掉本项。默认不常驻后台、不开机自启：只在 APP 还开着的时候有效，进程被回收或手机重启后手动打开一次 APP 即可恢复；需要真正随时可用再打开上面两项。需要录音、通知与全屏通知权限。以上开关都只在本机生效、不参与同步；TV 端不可用。");
+        }
 
         addSection(root, "未读提醒");
         badgeBox = addCheck(root, "首页交流图标显示未读提醒", ChatConfig.badgeEnabled());
@@ -171,7 +251,255 @@ public class ChatSettingActivity extends AppCompatActivity {
         if (tv) setupTvFocus(save, cancel);
         if (!tv) applyInsets(root, pad);
         updateVoiceHint(); // 放在焦点链建好之后，让置灰项同时退出 TV 遥控器焦点
+        updateLockMode();
+        updateLockHint();
         return scroll;
+    }
+
+    // ---------- 锁屏语音键：联动、权限与后台设置（仅手机端会走到，TV 端 lockBox / lockHint 恒为 null） ----------
+
+    private void setCheckedQuiet(CheckBox box, boolean value) {
+        if (box != null && box.isChecked() != value) box.setChecked(value);
+    }
+
+    /**
+     * 三级联动的显示层：总开关关 → 两个子项置灰（保留勾选，打开总开关后恢复）；
+     * 常驻服务关 → 开机自启也置灰（没有常驻服务可恢复，开机自启毫无意义）。
+     * 文案直接把当前模式讲清楚，避免用户以为勾了就一直生效。
+     */
+    private void updateLockMode() {
+        if (lockBox == null || lockFgBox == null || lockBootBox == null || lockModeHint == null) return;
+        boolean on = lockBox.isChecked();
+        boolean fg = lockFgBox.isChecked();
+        boolean bootOn = on && fg;
+        if (lockMsgBox != null) {
+            lockMsgBox.setEnabled(on);
+            lockMsgBox.setAlpha(on ? 1f : 0.45f);
+        }
+        lockFgBox.setEnabled(on);
+        lockFgBox.setAlpha(on ? 1f : 0.45f);
+        lockBootBox.setEnabled(bootOn);
+        lockBootBox.setAlpha(bootOn ? 1f : 0.45f);
+        if (!on) {
+            lockModeHint.setText("锁屏界面显示语音键未开启：显示消息、后台与开机三项暂不生效（会保留您的勾选，打开主开关后恢复）。");
+        } else if (!fg) {
+            lockModeHint.setText("当前：仅 APP 运行期间有效。不会常驻后台、不弹常驻通知、不占用开机启动；APP 进程被系统回收或手机重启后，手动打开一次 APP 即可恢复。适合偶尔用一下，也是默认状态。");
+        } else {
+            lockModeHint.setText("当前：后台常驻。会有一条低打扰常驻通知保持亮屏监听，任何时刻点亮屏幕都能弹出语音键。"
+                    + (lockBootBox.isChecked()
+                        ? "已开启开机自启，重启后自动恢复（小米等机型还需在系统里允许自启动 / 后台运行）。"
+                        : "未开启开机自启，重启后需手动打开一次 APP 才恢复常驻。"));
+        }
+    }
+
+    /** 副选项：打开时把「锁屏会明文显示消息内容」讲清楚，不需要额外权限，保存后生效 */
+    private void onLockMsgToggle(boolean checked) {
+        if (lockLinking) return;
+        lockTouched = true;
+        if (checked) Toast.makeText(this,
+                "锁屏上会直接显示所选频道的消息内容，点亮屏幕的人都能看到；保存后生效",
+                Toast.LENGTH_LONG).show();
+        updateLockMode();
+        updateLockHint();
+    }
+
+    /** 常驻服务是开机自启的前提：关掉它就必须连带关掉开机自启，别留个永远不生效的开关 */
+    private void onLockFgToggle(boolean checked) {
+        if (lockModeLinking) { updateLockMode(); return; }
+        lockTouched = true;
+        if (!checked && lockBootBox.isChecked()) {
+            lockModeLinking = true;
+            lockBootBox.setChecked(false);
+            lockModeLinking = false;
+            Toast.makeText(this, "开机自动启动需常驻服务，已同时关闭", Toast.LENGTH_SHORT).show();
+        }
+        updateLockMode();
+    }
+
+    private void onLockBootToggle(boolean checked) {
+        if (lockModeLinking) return;
+        lockTouched = true;
+        if (checked) Toast.makeText(this,
+                "还需要在系统设置里允许本应用自启动 / 后台运行，否则部分机型重启后仍不会生效", Toast.LENGTH_LONG).show();
+        updateLockMode();
+    }
+
+    /**
+     * 打开「锁屏界面显示语音键」时的强制联动：用户要求「要打开此选项，系统提示必须打开任何状态下的
+     * 自动语音播报，用户同意则自动勾选」。这里在勾选瞬间弹确认：同意才把总开关一并勾上、锁屏键留在开；
+     * 取消 / 返回都把锁屏键弹回去。权限也在这一刻申请，避免保存完才发现锁屏页弹不出来。
+     */
+    private void onLockVoiceToggle(boolean checked) {
+        if (lockLinking) { updateLockMode(); updateLockHint(); return; }
+        lockTouched = true;
+        updateLockMode();
+        if (!checked) { updateLockHint(); return; }
+        if (!autoVoiceBox.isChecked()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("需要先开启自动语音播报")
+                    .setMessage("「锁屏界面显示语音键」依赖「自动播放语音消息（任何状态下）」：锁屏页发完语音后，对方回复的语音要能自动播出来，锁屏上才听得见。\n\n是否同时勾选「自动播放语音消息（任何状态下）」？")
+                    .setPositiveButton("同意并开启", (d, w) -> {
+                        lockLinking = true;
+                        autoVoiceBox.setChecked(true);
+                        lockLinking = false;
+                        updateVoiceHint();
+                        updateLockHint();
+                        requestLockPermissions();
+                    })
+                    .setNegativeButton("取消", (d, w) -> revertLockBox())
+                    .setOnCancelListener(d -> revertLockBox())
+                    .show();
+            return;
+        }
+        updateLockHint();
+        requestLockPermissions();
+    }
+
+    /** 联动弹窗取消 / 返回：把锁屏键弹回关闭，setChecked 会回调自己的 listener，用标志位防递归 */
+    private void revertLockBox() {
+        if (lockBox == null) return;
+        lockLinking = true;
+        lockBox.setChecked(false);
+        lockLinking = false;
+        updateLockHint();
+    }
+
+    /** 锁屏语音键小节的状态说明：把「缺哪个权限」直接写在页面上，省得用户去猜为什么锁屏没弹 */
+    private void updateLockHint() {
+        if (lockHint == null || lockBox == null) return;
+        if (!lockBox.isChecked()) {
+            lockHint.setText("状态：未开启。默认只在 APP 运行期间监听亮屏，不常驻后台、不开机自启；需要录音、通知、全屏通知等权限，点下方按钮可逐项检查。开关只在本机生效，不参与同步，点「保存」后生效。");
+            return;
+        }
+        StringBuilder sb = new StringBuilder("状态：已勾选（点「保存」后生效）。");
+        boolean clean = true;
+        if (!autoVoiceBox.isChecked()) { sb.append("缺「自动播放语音消息（任何状态下）」，锁屏页不会显示。"); clean = false; }
+        if (!lockRecordOk()) { sb.append("缺录音权限。"); clean = false; }
+        if (!lockNotifyOk()) { sb.append("缺通知权限。"); clean = false; }
+        if (!lockFullScreenIntentOk()) { sb.append("缺全屏通知权限。"); clean = false; }
+        if (!lockBatteryOk()) { sb.append("建议关闭电池优化，否则后台可能被系统冻结。"); clean = false; }
+        if (clean) sb.append("权限已齐，锁屏点亮屏幕即可按住说话")
+                .append(lockMsgBox != null && lockMsgBox.isChecked() ? "，上半部还会显示当前频道消息。" : "。");
+        lockHint.setText(sb.toString());
+    }
+
+    private boolean lockRecordOk() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean lockNotifyOk() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** 安卓 14 起 USE_FULL_SCREEN_INTENT 由用户在「特殊应用权限」里授予，不是声明了就自动给 */
+    private boolean lockFullScreenIntentOk() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true;
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            return nm == null || nm.canUseFullScreenIntent();
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    private boolean lockBatteryOk() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    /** 勾选时申请运行时权限：录音 + 安卓 13 起的通知权限；特殊权限单独走设置页引导 */
+    private void requestLockPermissions() {
+        List<String> missing = new ArrayList<>();
+        if (!lockRecordOk()) missing.add(Manifest.permission.RECORD_AUDIO);
+        if (!lockNotifyOk()) missing.add(Manifest.permission.POST_NOTIFICATIONS);
+        if (missing.isEmpty()) { updateLockHint(); return; }
+        ActivityCompat.requestPermissions(this, missing.toArray(new String[0]), REQ_LOCK_PERM);
+    }
+
+    /** 「权限与后台设置」：列出每一项当前状态，点缺的那一项直接跳到对应系统设置页 */
+    private void checkLockSpecialPermissions() {
+        boolean record = lockRecordOk();
+        boolean notify = lockNotifyOk();
+        boolean full = lockFullScreenIntentOk();
+        boolean battery = lockBatteryOk();
+        String[] items = {
+                (record ? "✓ 录音权限：已授权" : "✗ 录音权限：点击申请"),
+                (notify ? "✓ 通知权限：已授权" : "✗ 通知权限：点击申请 / 打开设置"),
+                (full ? "✓ 全屏通知：已允许" : "✗ 全屏通知：点击打开设置（锁屏弹出语音页要用）"),
+                (battery ? "✓ 电池优化：已忽略" : "✗ 电池优化：点击申请忽略（后台保活）"),
+                "打开应用详情页（自启动 / 后台运行 / 省电策略）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("锁屏界面：权限与后台设置")
+                .setMessage("小米 / 红米等机型还需在应用详情页里允许「自启动」和「后台运行」，否则重启后可能要先进一次 APP 才生效 —— 只有您打开了「开机自动启动」才需要这一步，默认并不需要。\n\n「自动播放语音消息（任何状态下）」也需保持开启，锁屏页才会显示。")
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0:
+                            if (!record) ActivityCompat.requestPermissions(this,
+                                    new String[]{Manifest.permission.RECORD_AUDIO}, REQ_LOCK_PERM);
+                            break;
+                        case 1:
+                            if (notify) break;
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                ActivityCompat.requestPermissions(this,
+                                        new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_LOCK_PERM);
+                            } else openLockSetting(notificationSettings());
+                            break;
+                        case 2:
+                            if (!full) openLockSetting(fullScreenIntentSettings());
+                            break;
+                        case 3:
+                            if (!battery) openLockSetting(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:" + getPackageName())));
+                            break;
+                        default:
+                            openLockSetting(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + getPackageName())));
+                            break;
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private Intent notificationSettings() {
+        Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        return i;
+    }
+
+    private Intent fullScreenIntentSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:" + getPackageName()));
+        }
+        return notificationSettings();
+    }
+
+    /** 国产 ROM 不一定有对应的设置页，打不开就给一句提示，别让按钮点了没反应 */
+    private void openLockSetting(Intent intent) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Throwable e) {
+            Toast.makeText(this, "当前系统没有这个设置页，请在系统设置里手动允许通知与后台运行", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_LOCK_PERM) return;
+        boolean ok = grantResults.length > 0;
+        for (int r : grantResults) if (r != PackageManager.PERMISSION_GRANTED) ok = false;
+        Toast.makeText(this, ok ? "权限已授予" : "有权限未授予，锁屏页面可能弹不出或无法录音", Toast.LENGTH_LONG).show();
+        updateLockHint();
     }
 
     private void addSection(LinearLayout root, String text) {
@@ -309,19 +637,28 @@ public class ChatSettingActivity extends AppCompatActivity {
         ChatConfig.tone(pendingTone);
         ChatConfig.muteFullscreen(muteFullBox.isChecked());
         ChatConfig.badgeEnabled(badgeBox.isChecked());
+        // 锁屏语音键一组：先落盘，再按新值对齐运行状态（关 / 仅 APP 运行期间 / 常驻 + 开机自启）。
+        // TV 端 lockBox 为 null，sync() 内部还会再判一次 Util.isMobile()，盒子上绝不会起服务。
+        if (lockBox != null) {
+            ChatConfig.lockVoice(lockBox.isChecked());
+            ChatConfig.showLockMessage(lockMsgBox.isChecked());
+            ChatConfig.lockForeground(lockFgBox.isChecked());
+            ChatConfig.lockBoot(lockBootBox.isChecked());
+        }
         ChatClient.get().restart();
         ChatEvent.unread();
+        ChatLockService.sync(this);
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
         finish();
     }
 
     private String toneLabel() {
-        return "提示音：" + (ChatConfig.TONE_MEOW.equals(pendingTone) ? "奶声猫叫" : "光光·温柔") + "（点击切换）";
+        return "提示音：" + (ChatConfig.TONE_MEOW.equals(pendingTone) ? "奶声猫叫" : "一声光") + "（点击切换）";
     }
 
     /** 提示音音源单选：选中即试听，保存才落地；返回不保存时不会改动现有设置 */
     private void chooseTone() {
-        String[] labels = {"光光·温柔（默认）", "奶声猫叫（备选）"};
+        String[] labels = {"一声光（默认）", "奶声猫叫（备选）"};
         String[] values = {ChatConfig.TONE_GUANGGUANG, ChatConfig.TONE_MEOW};
         int current = ChatConfig.TONE_MEOW.equals(pendingTone) ? 1 : 0;
         new AlertDialog.Builder(this)

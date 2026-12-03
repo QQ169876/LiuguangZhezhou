@@ -10,7 +10,8 @@ import java.util.Iterator;
  * 交流功能配置。pepper 与房间号派生用；服务器地址可从设置页修改。
  * 所有键集中在此，避免散落。
  *
- * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」「输入框语音/文字模式」以外的设置
+ * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」「输入框语音/文字模式」
+ * 「锁屏语音键开关」「后台常驻服务开关」「开机自动启动开关」「锁屏显示消息开关」「锁屏新消息信号」以外的设置
  * （服务器/已加入频道列表/浮层/消息通知/提示音开关/提示音音源选择/全屏播放静音/自动播放语音/全屏观影不自动播放语音/未读提醒开关）
  * 都存在 Prefers。局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat），
  * WebDAV 同步走全量 Prefers；两条路径都不带昵称 —— 昵称是每台设备自己的身份，同步过去会多台顶同一个名字、
@@ -49,6 +50,21 @@ public class ChatConfig {
     private static final String KEY_UNREAD = "chat_unread";
     /** 交流页底栏输入框的模式：true=语音（按住说话），false=文字，默认文字。本机独有，见 isLocalOnlyKey() ⑤ */
     private static final String KEY_INPUT_VOICE_MODE = "chat_input_voice_mode";
+    /** 锁屏下显示语音键（仅手机端）：true=亮屏时在锁屏上显示大圆形语音键，默认关。本机独有，见 isLocalOnlyKey() ⑥ */
+    private static final String KEY_LOCK_VOICE = "chat_lock_voice";
+    /** 锁屏语音键·后台常驻服务（仅手机端，默认关）：关时只在 APP 进程存活期间监听亮屏，
+     *  不启前台服务、不弹常驻通知、进程被回收即失效。本机独有，见 isLocalOnlyKey() ⑦ */
+    private static final String KEY_LOCK_FOREGROUND = "chat_lock_foreground";
+    /** 锁屏语音键·开机自动启动（仅手机端，默认关）：依赖上面的常驻服务，重启后自动恢复。
+     *  本机独有，见 isLocalOnlyKey() ⑧ */
+    private static final String KEY_LOCK_BOOT = "chat_lock_boot";
+    /** 锁屏界面显示消息（仅手机端，默认关）：打开后锁屏页上部约 2/3 显示当前频道消息、字体放大。
+     *  这是每台设备各自的隐私选择（锁屏上会明文显示聊天内容），本机独有，见 isLocalOnlyKey() ⑨ */
+    private static final String KEY_LOCK_SHOW_MESSAGE = "chat_lock_show_message";
+    /** 锁屏新消息信号（仅手机端，本机独有，见 isLocalOnlyKey() ⑩）：JSON 存各频道待查看数 + 最后来消息的频道，
+     *  供锁屏页做红点/数字与「优先自动切到新消息频道」。与首页角标 chat_unread、聊天库 read 字段完全隔离，
+     *  由 ChatLockSignal 读写，绝不进同步包。 */
+    private static final String KEY_LOCK_UNREAD = "chat_lock_unread";
 
     public static String pepper() {
         return PEPPER;
@@ -78,6 +94,16 @@ public class ChatConfig {
         String v = value == null ? "" : value.trim();
         Prefers.put(KEY_CHANNEL, v);
         if (!v.isEmpty()) addChannel(v);
+    }
+
+    /**
+     * 只改「当前所在频道」，不动已加入频道列表顺序（锁屏页切换频道用）。
+     * channel(String) 会 addChannel 把频道挪到列表首位，而 ChatClient.currentSig() 按列表顺序拼接，
+     * 顺序一变 checkSettings() 就会误判签名变化、触发一次无谓的 WS 重连。锁屏页切的频道本来就已在列表里，
+     * 没必要重排；只有真正新加入频道时才走 join()（内部会 addChannel）。
+     */
+    public static void selectChannel(String value) {
+        Prefers.put(KEY_CHANNEL, value == null ? "" : value.trim());
     }
 
     /** 已加入频道列表，逗号分隔（频道名本身不含逗号，规则已限制） */
@@ -218,6 +244,9 @@ public class ChatConfig {
      * 只认两个固定值，任何未知/缺失值一律回落到默认音 —— 局域网同步、设置分享码、
      * WebDAV 全量恢复、老版本对端都可能带来没有这个键或值不合法的情况，不能让提示音哑掉。
      * 属交流设置，参与同步。
+     *
+     * 注意：这里只管「新消息提示音」。自动播放 / 连播语音之间那声对讲机「滴」是另一套，
+     * 由 ChatVoicePlayer 直接调 Notify.playVoiceSep()，与本开关、本音源选择都无关。
      */
     public static String tone() {
         return TONE_MEOW.equals(Prefers.getString(KEY_TONE_KIND, TONE_GUANGGUANG)) ? TONE_MEOW : TONE_GUANGGUANG;
@@ -286,7 +315,79 @@ public class ChatConfig {
     }
 
     /**
-     * 本机独有的五类键，绝不参与任何跨设备同步（局域网推送 / WebDAV / 本地备份还原）：
+     * 「锁屏下显示语音键」：仅手机端可开、默认关。打开后在锁屏之上显示一个可按住说话、
+     * 可切频道的语音页；监听亮屏有两种形态，由下面的 lockForeground() 决定：
+     * 默认「仅 APP 运行期间有效」（进程内动态广播，不常驻、不自启），
+     * 用户显式打开「后台常驻服务」后才由 ChatLockService 常驻监听。
+     * 依赖「自动播放语音消息（任何状态下）」总开关（设置页勾选时会提示并自动勾选），
+     * 这样锁屏页发完语音后对方回的语音能自动播出来。
+     *
+     * 只手机端有意义、TV 端既没有这个开关也不注册任何组件，且它决定要不要监听亮屏、
+     * 关联录音/通知/全屏通知等每台设备各自的授权状态，同步过去只会让别的设备莫名弹权限或起服务，
+     * 因此归本机独有（isLocalOnlyKey ⑥）：不进局域网推送 / 设置分享码 / WebDAV 全量同步 / 本地备份还原。
+     */
+    public static boolean lockVoice() {
+        return Prefers.getBoolean(KEY_LOCK_VOICE, false);
+    }
+
+    public static void lockVoice(boolean value) {
+        Prefers.put(KEY_LOCK_VOICE, value);
+    }
+
+    /**
+     * 「后台常驻服务」：默认关。本 APP 的交流只是辅助功能，大部分人不需要它在后台常驻一个前台服务。
+     * 关 = 只在 APP 进程还活着的时候监听亮屏（无常驻通知、无 Service），进程被系统回收 / 手机重启后
+     * 要手动打开一次 APP 才恢复；开 = 由 ChatLockService 常驻，任何时刻点亮屏幕都能弹出语音键，
+     * 代价是通知栏有一条低打扰常驻通知。与「自动播放语音消息」一样属本机权限 / 资源选择，不参与同步。
+     */
+    public static boolean lockForeground() {
+        return Prefers.getBoolean(KEY_LOCK_FOREGROUND, false);
+    }
+
+    public static void lockForeground(boolean value) {
+        Prefers.put(KEY_LOCK_FOREGROUND, value);
+    }
+
+    /**
+     * 「开机自动启动」：默认关。只有「后台常驻服务」也打开时才有意义 —— 否则开机把进程拉起来
+     * 也没有常驻服务可恢复，进程很快被回收。打开后 ChatLockBootReceiver 组件才会被启用，
+     * BOOT_COMPLETED 里按开关恢复服务；关掉时系统在开机阶段根本不会拉起这个组件。
+     * 国产 ROM 还需用户在系统设置里允许自启动 / 后台运行，设置页有单独引导。不参与同步。
+     */
+    public static boolean lockBoot() {
+        return Prefers.getBoolean(KEY_LOCK_BOOT, false);
+    }
+
+    public static void lockBoot(boolean value) {
+        Prefers.put(KEY_LOCK_BOOT, value);
+    }
+
+    /**
+     * 「在锁屏界面显示消息」：仅手机端、默认关。它是「锁屏界面显示语音键」的副选项：
+     * 打开后锁屏页上部约 2/3 显示当前频道最近消息（字体略放大），关闭时上半部分只留大字频道选择、
+     * 页面最简单。锁屏上会明文显示聊天内容，任何点亮屏幕的人都看得到，属于每台设备各自的隐私取舍，
+     * 因此本机独有（isLocalOnlyKey ⑨），绝不参与局域网 / WebDAV / 备份同步。
+     */
+    public static boolean showLockMessage() {
+        return Prefers.getBoolean(KEY_LOCK_SHOW_MESSAGE, false);
+    }
+
+    public static void showLockMessage(boolean value) {
+        Prefers.put(KEY_LOCK_SHOW_MESSAGE, value);
+    }
+
+    /** 锁屏新消息信号的原始 JSON，仅由 ChatLockSignal 读写；格式与语义见该类的说明。
+     *  单独留一对读写方法是为了让键仍集中在 ChatConfig，能被 isLocalOnlyKey() 覆盖到。 */
+    public static String lockUnreadRaw() {
+        return Prefers.getString(KEY_LOCK_UNREAD, "");
+    }
+
+    public static void lockUnreadRaw(String value) {
+        Prefers.put(KEY_LOCK_UNREAD, value == null ? "" : value);
+    }
+
+    /**
+     * 本机独有的十类键，绝不参与任何跨设备同步（局域网推送 / WebDAV / 本地备份还原）：
      * ① chat_device 设备唯一 ID：每台设备各自生成，同步了会多台共用同一身份（消息归属串号）；
      * ② chat_nick 昵称：每台设备各自显示的名字，同步了会多台顶同一个名字、消息分不清谁发的；
      * ③ chat_unread 首页未读提醒：每台设备各自收到消息、各自查看，同步会互相清掉对方的红点；
@@ -296,11 +397,23 @@ public class ChatConfig {
      *    「已加入频道列表」chat_channels 仍照常同步，新设备照样能看到并由下拉列表一键切过去。
      * ⑤ chat_input_voice_mode 输入框语音/文字模式：每台设备各自的使用状态，TV 端没有语音按钮、恒为文字。
      *    与 ④ 同理，不传不收，否则手机刚切到语音会被云端旧值或电视的文字模式顶回去（马先生 2026-12-02）。
+     * ⑥ chat_lock_voice 锁屏语音键开关：只在手机端有意义，决定本机要不要监听亮屏、要申请哪些本机权限；
+     *    TV 端没有该开关也不注册组件，同步过去没有任何作用，反而会让另一台手机/盒子莫名起服务或弹权限。
+     * ⑦⑧ chat_lock_foreground / chat_lock_boot 后台常驻服务与开机自动启动：这是每台设备各自的
+     *    「愿不愿意让这个辅助功能常驻后台 / 开机自启」的资源与授权选择，同步过去等于替别的设备
+     *    擅自开后台服务或注册开机广播，绝不能跨设备传播。
+     * ⑨ chat_lock_show_message 锁屏界面显示消息：每台设备各自的隐私选择（锁屏上明文显示聊天内容），
+     *    同步过去等于替别的设备擅自把聊天内容暴露到锁屏。
+     * ⑩ chat_lock_unread 锁屏新消息信号：纯粹是本机锁屏页的红点/自动切频道状态，跨设备毫无意义，
+     *    同步过去还会让另一台设备莫名自动切到别人的新消息频道。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
         return KEY_DEVICE.equals(key) || KEY_NICK.equals(key) || KEY_UNREAD.equals(key)
-                || KEY_CHANNEL.equals(key) || KEY_INPUT_VOICE_MODE.equals(key);
+                || KEY_CHANNEL.equals(key) || KEY_INPUT_VOICE_MODE.equals(key)
+                || KEY_LOCK_VOICE.equals(key) || KEY_LOCK_FOREGROUND.equals(key)
+                || KEY_LOCK_BOOT.equals(key) || KEY_LOCK_SHOW_MESSAGE.equals(key)
+                || KEY_LOCK_UNREAD.equals(key);
     }
 
     /**
@@ -316,7 +429,9 @@ public class ChatConfig {
     /**
      * 「交流设置」专项同步导出：服务器 / 频道列表 / 各开关，按当前生效值逐项写出
      * （没改过的项也带上默认值，这样推过去是完整对齐，而不是「只推存过的键」）。
-     * 昵称 / 设备 ID / 未读计数 / 输入框语音文字模式由 isLocalOnlyKey 排除，任何情况下都不进同步包。
+     * 昵称 / 设备 ID / 未读计数 / 输入框语音文字模式 / 锁屏语音键五项
+     * （开关、常驻服务、开机自启、锁屏显示消息、锁屏新消息信号）
+     * 都是本机独有，本方法按白名单构建，天生不会带出去，任何情况下都不进同步包。
      * KEY_CHANNEL 仍带出，但只作「新设备初始频道」：接收端已经选过频道时一律不采纳
      * （见 applySyncPrefers），保证已有设备永远保持自己最后所在频道。
      * 局域网推送与后面的「设置分享码」共用这一份。

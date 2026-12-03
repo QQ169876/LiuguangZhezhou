@@ -1,6 +1,8 @@
 package com.fongmi.android.tv.setting;
 
+import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.chat.ChatClient;
+import com.fongmi.android.tv.chat.ChatLockService;
 import com.fongmi.android.tv.chat.ChatManager;
 import com.fongmi.android.tv.chat.ChatOverlay;
 import com.fongmi.android.tv.moontv.MoonSync;
@@ -124,6 +126,9 @@ public final class LowSpec {
                 SyncManager.shutdown();
                 MoonSync.shutdown();
             }
+            // 锁屏语音键也跟着「交流功能」这一项立即启停：低配模式把交流关掉时，
+            // 亮屏监听（常驻服务或进程内接收器）要马上停，别留一条没用的通知在栏里（仅手机端，内部会判）。
+            ChatLockService.sync(App.get());
         } catch (Throwable ignored) {
         }
     }

@@ -85,6 +85,8 @@ public class ChatActivity extends AppCompatActivity {
     private boolean pendingReload;
     /** 本轮页面生命周期里已用本机记录兜底重绘过一次，避免反复读库 */
     private boolean localRedrawDone;
+    /** 语音连播时把列表滚到当前正在播的那条；强引用留在 Activity，播放器里只存弱引用 */
+    private ChatVoicePlayer.ChainListener voiceChainListener;
     private Button voiceBtn;
     private ImageButton switchBtn;
     // 手机端是小图标 ImageButton、TV 端是文字 Button，两者只用到 View.setVisibility
@@ -175,6 +177,9 @@ public class ChatActivity extends AppCompatActivity {
         // 旧版录音会继续跑，60 秒后在后台自动发出一条用户根本没松手确认的语音。
         // 页面离开前台一律终止录音（不发送），并把浮层与按钮状态清理干净。
         abortRecord();
+        // 手动连播只在交流页前台有意义：切走 / 锁屏 / 打开图片查看器都停掉，不在后台一直念。
+        // 只停连播，不碰自动播放的单条语音（那按「自动播放语音消息」总开关在后台照常播）。
+        ChatVoicePlayer.get().stopChain();
         super.onStop();
     }
 
@@ -219,6 +224,10 @@ public class ChatActivity extends AppCompatActivity {
         }
         // 断线时立即重连并补拉；已连接则是幂等的设置检查
         ChatClient.get().ensureConnected();
+        // 人已经进交流页看过这个频道了：锁屏页的同频道待查看数 / 红点一并清掉，
+        // 否则下次亮屏全屏通知还挂着「N 条新消息」，锁屏页频道条上的红点也永远不消。
+        // 只清当前频道，别的频道没看过就继续留着（与锁屏页「其它频道红点保留」一致）。
+        if (!TextUtils.isEmpty(channel)) ChatLockSignal.markRead(channel);
         // 页面被系统回收后重建、历史回包早于本页注册 EventBus、或服务端回了空历史时，
         // 列表会空着不重绘。只读本机聊天库补一次首屏，不发 pull，避免每次进页面多一次历史请求。
         // 每轮页面生命周期最多一次，正常进出（列表非空）完全不触发。
@@ -249,6 +258,8 @@ public class ChatActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         EventBus.getDefault().unregister(this);
+        ChatVoicePlayer.get().setChainListener(null); // 播放器是单例，不能攥着已销毁的 Activity
+        voiceChainListener = null;
         recordHandler.removeCallbacks(recordTick);
         recordTicking = false;
         recorder.cancel();
@@ -321,6 +332,19 @@ public class ChatActivity extends AppCompatActivity {
             }
         });
         list.setAdapter(adapter);
+        // 连播每换一条就把列表滚到它，用户能看见正在听的是哪一条（不改动列表数据）
+        voiceChainListener = m -> {
+            if (m == null || isFinishing() || isDestroyed() || adapter == null) return;
+            List<ChatMessage> all = adapter.items();
+            for (int i = 0; i < all.size(); i++) {
+                ChatMessage x = all.get(i);
+                if (x == m || (m.id != null && m.id.equals(x.id))) {
+                    list.smoothScrollToPosition(i);
+                    break;
+                }
+            }
+        };
+        ChatVoicePlayer.get().setChainListener(voiceChainListener);
         list.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         root.addView(list);
 
@@ -526,6 +550,8 @@ public class ChatActivity extends AppCompatActivity {
     private void joinChannel(String name) {
         channel = name;
         ChatConfig.channel(name);
+        // 主动切到这个频道 = 已查看，锁屏页上的该频道红点 / 自动切频道信号同步清掉
+        ChatLockSignal.markRead(name);
         ChatClient.get().join(name);
         channelView.setText(name + " ▾");
         adapter.set(new ArrayList<ChatMessage>());
@@ -932,9 +958,45 @@ public class ChatActivity extends AppCompatActivity {
         }
     }
 
-    /** 语音消息点击播放：委托给全局播放器（下载/解密/播放逻辑与自动播放共用一份） */
+    /**
+     * 语音点击：微信式连播。点其他人发的语音 → 从这条起按列表顺序自动向下续播后面其他人发的语音；
+     * 再点正在播的这条 → 停止；点自己发的语音 → 只单条播放，不参与连播。
+     * 归属判断与列表左右分栏用同一套（ChatAdapter.isMine），历史拉回的自己消息也能正确排除。
+     */
     private void playVoice(ChatMessage m) {
-        ChatVoicePlayer.get().play(m);
+        if (ChatVoicePlayer.get().isPlaying(m)) {
+            ChatVoicePlayer.get().stop();
+            return;
+        }
+        if (adapter == null) return;
+        if (ChatAdapter.isMine(m, m.getPlain())) {
+            ChatVoicePlayer.get().play(m);
+            return;
+        }
+        List<ChatMessage> all = adapter.items();
+        int start = -1;
+        for (int i = 0; i < all.size(); i++) {
+            ChatMessage x = all.get(i);
+            if (x == m || (m.id != null && m.id.equals(x.id))) {
+                start = i;
+                break;
+            }
+        }
+        if (start < 0) {
+            ChatVoicePlayer.get().play(m);
+            return;
+        }
+        // 队列是当前列表的快照：往下只收「其他人发的语音」，文字/图片/附件与自己的语音都跳过
+        List<ChatMessage> queue = new ArrayList<>();
+        for (int i = start; i < all.size() && queue.size() < 100; i++) {
+            ChatMessage x = all.get(i);
+            if (x == null || !"voice".equals(x.kind)) continue;
+            if (ChatAdapter.isMine(x, x.getPlain())) continue;
+            if (TextUtils.isEmpty(x.fileId) || TextUtils.isEmpty(x.channel)) continue;
+            queue.add(x);
+        }
+        if (queue.isEmpty()) ChatVoicePlayer.get().play(m);
+        else ChatVoicePlayer.get().playChain(queue);
     }
 
     private void pickFile(boolean voice) {

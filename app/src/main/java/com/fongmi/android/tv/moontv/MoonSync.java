@@ -157,6 +157,9 @@ public class MoonSync {
                 SyncStatus.finish(R.string.sync_status_moontv, false);
             }
         } finally {
+            // doSync 里会启动埋点心跳线程，手动同步由 notify() 收掉；自动同步这头原来没关，
+            // 心跳会一直常驻刷日志（12-02 一天 3500 多条 [Sync] 大半是它），跑完必须收掉。
+            beatOff();
             busy.set(false);
         }
     }
@@ -285,6 +288,7 @@ public class MoonSync {
             } catch (Throwable e) {
                 Log.w(TAG, "Exit sync failed", e);
             } finally {
+                beatOff(); // 同 silent()：doSync 启动的埋点心跳别留在后台刷日志
                 busy.set(false);
             }
         });
@@ -322,7 +326,8 @@ public class MoonSync {
         failures.set(0);
         clearQuiet(); // 手动同步跑通了，站点已恢复正常，自动同步不必再冷却
         String result = message;
-        beat("结果已返回");
+        // 别再 beat()：finally 里刚 beatOff() 过，这里重新起线程就再没人收，
+        // 心跳会常驻刷日志（马先生 2026-12-03 手机端日志定位）。
         done(listener, true, result);
     }
 

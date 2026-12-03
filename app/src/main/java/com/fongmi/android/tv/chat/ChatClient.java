@@ -45,11 +45,32 @@ import org.json.JSONObject;
 public class ChatClient {
 
     private static final ChatClient INSTANCE = new ChatClient();
+    /** WS 专用：长连接不能设读超时，靠 pingInterval 保活 */
     private final OkHttpClient http = new OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .pingInterval(25, TimeUnit.SECONDS)
+            .build();
+    /**
+     * 普通 HTTP（附件上传 / 下载）专用，必须与 WS 分开。
+     * 以前共用一个 client，readTimeout(0)（无限读）让「服务端半开连接 / 响应体不结束」的下载
+     * 永久卡在 in.read()，chat-voice 线程挂死、自动播放语音再也不响，日志只停在「尝试下载」。
+     * 这里给有限读超时 + 整调用超时，网络卡住最多等一会儿就失败返回，不会拖死播放链路。
+     */
+    private final OkHttpClient fileHttp = http.newBuilder()
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
+            .build();
+    /**
+     * 附件上传专用，超时口径必须与下载分开。语音只有 2MB，但普通附件最大 120MB（APK），
+     * 慢网络下传完 + 等服务端落盘可能远超 45 秒；若把上传也套进下载的 callTimeout(45s)，
+     * 大附件会被硬生生掐断、报成「上传异常」，属于上一轮修下载卡死时带出来的回归。
+     * 这里给足总时长，同时保留读超时：服务端彻底不回响应也不会让发送线程永久挂住。
+     */
+    private final OkHttpClient uploadHttp = http.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(300, TimeUnit.SECONDS)
             .build();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, Integer> limits = new HashMap<>();
@@ -492,6 +513,12 @@ public class ChatClient {
         ChatMessage m = toMessage(j, channel);
         ChatDatabase.get().dao().insert(m);
         DebugLog.d("Chat", "实时消息到达 id=" + m.id + " kind=" + m.kind + " ch=" + channel);
+        // 锁屏页的红点/自动切频道信号：必须在 post MESSAGE 之前写好，EventBus 默认 POSTING 同步派发，
+        // 订阅者拿到事件时要能读到最新计数。仅手机端且锁屏语音键开启时才记，TV 端 / 未开启时零开销。
+        // 用户人就在交流页里看着消息 = 已经查看过，不再往锁屏红点里累加；只有锁屏页 / 首页 /
+        // 桌面 / 其它 APP 在前台时才记，否则进过交流页锁屏上还挂着永远清不掉的「N 条新消息」。
+        Activity top = App.activity();
+        if (!(top instanceof ChatActivity)) ChatLockSignal.onNewMessage(channel);
         ChatEvent.message(m);
         // 全局即时提醒：不依赖任何页面订阅 EventBus，像微信一样在任何界面都能看到
         App.post(() -> notifyGlobal(m));
@@ -505,7 +532,8 @@ public class ChatClient {
             boolean full = inFullscreenPlayback();
             if (ChatConfig.shouldAutoPlayVoice(full)) {
                 DebugLog.d("Chat", "自动播放语音（" + (full ? "全屏观影但例外未生效" : "非全屏观影") + "）id=" + m.id);
-                ChatVoicePlayer.get().play(m);
+                // 正在手动连播时不打断这一串：别人的新语音接到队尾，自己设备发的按约定跳过
+                ChatVoicePlayer.get().playAuto(m, ChatAdapter.isMine(m, m.getPlain()));
             } else {
                 DebugLog.d("Chat", "跳过自动播放语音：总开关关" + (full ? " 或全屏观影例外生效" : "") + " id=" + m.id);
             }
@@ -572,8 +600,8 @@ public class ChatClient {
         }
     }
 
-    /** 通知/浮层只放摘要，不放附件内容 */
-    private static String summary(ChatMessage m) {
+    /** 通知/浮层只放摘要，不放附件内容；锁屏页消息列表也复用这一份口径，故对包内公开 */
+    public static String summary(ChatMessage m) {
         try {
             JSONObject j = new JSONObject(m.getPlain());
             String title = j.optString("title");
@@ -683,7 +711,7 @@ public class ChatClient {
         try {
             String u = ChatConfig.httpBase() + "/down?room=" + ChatCrypto.room(channel) + "&id=" + fileId;
             Request req = new Request.Builder().url(u).build();
-            try (Response r = http.newCall(req).execute()) {
+            try (Response r = fileHttp.newCall(req).execute()) {
                 if (!r.isSuccessful() || r.body() == null) {
                     String code = "";
                     try {
@@ -693,13 +721,23 @@ public class ChatClient {
                     DebugLog.d("Chat", "附件下载失败 http=" + r.code() + " code=" + code + " id=" + fileId);
                     return false;
                 }
-                InputStream in = r.body().byteStream();
-                FileOutputStream out = new FileOutputStream(dest);
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-                out.close();
-                in.close();
+                long total = 0;
+                // 流统一 try-with-resources：中途超时 / 断流也能关掉句柄，配合 catch 里的删除，
+                // 不留半截密文被下次误判成「本地已有缓存」而播出一截坏音。
+                try (InputStream in = r.body().byteStream();
+                     FileOutputStream out = new FileOutputStream(dest)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                        total += n;
+                    }
+                }
+                if (total == 0) {
+                    DebugLog.d("Chat", "附件下载为空 id=" + fileId);
+                    if (dest.exists()) dest.delete();
+                    return false;
+                }
                 return true;
             }
         } catch (Exception e) {
@@ -724,7 +762,7 @@ public class ChatClient {
                     + "&cat=" + file.cat + "&size=" + cipherBytes.length + "&magic=" + file.magic;
             Request req = new Request.Builder().url(u)
                     .post(RequestBody.create(cipherBytes, MediaType.parse("application/octet-stream"))).build();
-            try (Response r = http.newCall(req).execute()) {
+            try (Response r = uploadHttp.newCall(req).execute()) {
                 if (r.body() == null) {
                     com.fongmi.android.tv.utils.DebugLog.d("Chat", "上传 HTTP=" + r.code() + " 空响应体");
                     return result;

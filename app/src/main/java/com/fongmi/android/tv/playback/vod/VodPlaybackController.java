@@ -413,6 +413,10 @@ public class VodPlaybackController {
 
     public void saveHistory(boolean exit, long time, long position, long duration) {
         History history = exit ? historyForExit() : currentHistory();
+        DebugLog.d("History", "退出保存 exit=" + exit + " 片名="
+                + (history == null ? "null" : history.getVodName())
+                + " pos=" + position + " dur=" + duration
+                + " live=" + host.isLivePlayback() + " key=" + host.getHistoryKey());
         if (host.isLivePlayback()) historyPolicy.saveVisit(history, exit, time);
         else historyPolicy.saveProgress(history, exit, time, position, duration);
     }
@@ -430,6 +434,12 @@ public class VodPlaybackController {
 
     private History currentHistory() {
         History history = state.getHistory();
+        if (history == null) {
+            // 详情没回来时 state 里没有 History，整条保存链会被 null 静默跳过；
+            // 现场按当前片名补一个，保证「看过的片」能进历史（已有记录直接复用）。
+            history = historyPolicy.ensure(host.getHistoryKey(), host.getVodName(), host.getVodPic());
+            if (history != null) state.setHistory(history);
+        }
         if (history != null) lastHistory = history;
         return history;
     }

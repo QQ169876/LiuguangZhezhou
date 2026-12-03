@@ -37,6 +37,17 @@
         <item name="android:windowBackground">@color/blue_bg</item>
     </style>
 
+    <!-- 锁屏语音页：纯黑底、不显示预览窗口（全屏 Intent 拉起时不闪一下系统白屏），
+         状态栏 / 导航栏透明，由页面自己处理 insets。深色与 Theme.App 一致，锁屏上不刺眼。 -->
+    <style name="Theme.Lock" parent="Theme.Base">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@color/transparent</item>
+        <item name="android:navigationBarColor">@color/transparent</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+    </style>
+
     <style name="Control">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>

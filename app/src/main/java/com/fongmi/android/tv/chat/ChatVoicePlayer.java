@@ -14,14 +14,24 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 语音播放器（全局单例，App 级 context，不依赖任何 Activity）。
  *
- * 两处共用这一份播放逻辑：
+ * 三处共用这一份播放逻辑：
  *  ① 交流页点击语音消息手动播放 —— 永远可播，不受任何自动播放开关限制；
  *  ② 自动播放语音：ChatClient 只调 ChatConfig.shouldAutoPlayVoice() 一个入口，由
- *     「自动播放语音消息」总开关（任何状态都播）与「全屏观影时不自动播放语音消息」例外共同决定。
+ *     「自动播放语音消息」总开关（任何状态都播）与「全屏观影时不自动播放语音消息」例外共同决定；
+ *  ③ 微信式连播：点击一条「其他人发的」语音后，按列表顺序自动向下续播后面其他人发的语音。
+ *     自己发的语音不播（跳过、不打断续播），文字 / 图片 / 附件跳过；再点当前这条即停止。
+ *  ④ 对讲机「滴」：只有「自动播放」的语音才在开播前先响一声短促的滴（res/raw/chat_ptt.wav，
+ *     模拟按下对讲机 PTT 的通话许可音），滴完直接播语音；连播时它就成了两条语音之间的分隔。
+ *     手动点开的单条不响，连播第一条（手动点开）也不响；新消息提示音（一声「光」）是另一套，
+ *     由 Notify.playChatTone() 控制，与此互不影响。
  *
  * 语音附件是端到端密文：本地已缓存就直接用（本地缓存统一 7 天过期，到期由 ChatLimits.cleanExpired 删除，
  * 播放时不重复做时间判断）；本地没有才走 ChatClient.download 向服务端拉取。
@@ -30,9 +40,25 @@ import java.io.FileOutputStream;
  */
 public class ChatVoicePlayer {
 
+    /** 连播每开始播一条回调一次，供交流页把列表滚到当前条；弱引用避免单例持有 Activity */
+    public interface ChainListener {
+        void onChainItem(ChatMessage m);
+    }
+
+    private static final int MAX_CHAIN = 100;
     private static final ChatVoicePlayer INSTANCE = new ChatVoicePlayer();
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaPlayer player;
+    /** 每次发起播放自增：后台下载/解码回来时用它判断这趟是否已被新的点击或 stop 顶掉 */
+    private final AtomicLong token = new AtomicLong();
+    private final List<ChatMessage> chain = new ArrayList<>();
+    private volatile int chainIndex = -1;
+    private volatile boolean chaining;
+    /** 有正在进行的播放意图（含下载 / 解码中）且尚未结束，供「再点一次就停」判断 */
+    private volatile boolean active;
+    private int failStreak;
+    private volatile ChatMessage current;
+    private volatile WeakReference<ChainListener> chainListener;
 
     public static ChatVoicePlayer get() {
         return INSTANCE;
@@ -41,26 +67,184 @@ public class ChatVoicePlayer {
     private ChatVoicePlayer() {
     }
 
-    /** 播放一条语音消息（可从任意线程调用）。本地有缓存就直接播，不再做时间过期判断。 */
+    /** 由交流页注册；页面销毁时置 null。调用方需自己持有强引用，否则弱引用会立刻被回收 */
+    public void setChainListener(ChainListener l) {
+        chainListener = l == null ? null : new WeakReference<>(l);
+    }
+
+    /** 手动单条播放：点击自己发的语音、或用户主动点开走这里，一律清掉可能存在的连播队列。
+     *  手动播放不加对讲机「滴」，滴声只给自动播放（见 play(m, sep)）。 */
     public void play(ChatMessage m) {
-        if (m == null || TextUtils.isEmpty(m.fileId) || TextUtils.isEmpty(m.channel)) return;
+        play(m, false);
+    }
+
+    /** sep=true 表示这条是自动播放的：开播前先响一声「滴」，再直接播语音 */
+    private void play(ChatMessage m, boolean sep) {
+        token.incrementAndGet();
+        resetChain();
+        playInternal(m, sep);
+    }
+
+    /**
+     * 新消息自动播放：正在手动连播时不打断这一串，把「其他人发的」新语音接到队列尾，
+     * 播到那儿自然接着念；自己设备发的语音按约定不参与连播，也不打断。
+     * 之前自动播放直接走 play()，会 resetChain() 清空队列，听到一半被一条新消息截断。
+     */
+    public void playAuto(ChatMessage m, boolean mine) {
+        if (m == null) return;
+        boolean chainingNow;
+        synchronized (chain) {
+            chainingNow = chaining;
+            if (chainingNow) {
+                if (!mine && "voice".equals(m.kind)
+                        && !TextUtils.isEmpty(m.fileId) && !TextUtils.isEmpty(m.channel)
+                        && chain.size() < MAX_CHAIN) {
+                    chain.add(m);
+                    DebugLog.d("Chat", "连播中追加新语音 队列=" + chain.size());
+                } else {
+                    DebugLog.d("Chat", "连播中跳过新语音（自己设备 / 附件无效 / 队列已满）");
+                }
+            }
+        }
+        // play() 内部会再次取 chain 锁，所以必须放在锁外调用，避免与其它播放入口互相等待
+        if (!chainingNow) play(m, true); // 自动播放：先「滴」一声，再直接播语音
+    }
+
+    /** 只停手动连播，不动「自动播放语音」的单条播放：切后台时全局自动播放仍按开关继续 */
+    public void stopChain() {
+        if (!chaining) return;
+        stop();
+    }
+
+    /**
+     * 微信式连播：传入「已按界面归属过滤好的队列」，第一条就是用户点的那条，按顺序自动向下播。
+     * 归属过滤放在交流页（ChatAdapter.isMine，与左右分栏一致），避免历史拉回的自己消息
+     * 因 mine 字段没落库而被误当成别人的语音播出来。播完自动收尾，再点当前这条即停止。
+     */
+    public void playChain(List<ChatMessage> queue) {
+        token.incrementAndGet();
+        ChatMessage first;
+        // 清空 + 填充 + 置 chaining 必须在同一个同步块内完成：
+        // 否则中间 chaining 会短暂为 false，自动播放的 playAuto 可能恰好插进来走 play() 顶掉刚点开的连播。
+        synchronized (chain) {
+            resetChain(); // synchronized 可重入
+            if (queue == null || queue.isEmpty()) return;
+            // 交流页已按界面归属过滤好；这里只做类型 / 附件完整性兜底，
+            // 不再用 m.mine 判断（历史拉回的自己消息该字段是 false，归属以交流页 isMine 为准）
+            for (ChatMessage m : queue) {
+                if (m == null || !"voice".equals(m.kind)) continue;
+                if (TextUtils.isEmpty(m.fileId) || TextUtils.isEmpty(m.channel)) continue;
+                if (chain.size() >= MAX_CHAIN) break;
+                chain.add(m);
+            }
+            if (chain.isEmpty()) return;
+            chaining = true;
+            chainIndex = 0;
+            failStreak = 0;
+            first = chain.get(0);
+            DebugLog.d("Chat", "语音连播开始 条数=" + chain.size());
+        }
+        // 起播放放到锁外：playInternal 会启动后台线程，不宜在持锁时做
+        playInternal(first);
+    }
+
+    public boolean isChaining() {
+        return chaining;
+    }
+
+    /**
+     * 当前是否正在播这条（再点一次就停，和微信一致）。
+     * 不能依赖 player != null：下载 / 解码期间 player 还没创建，那时再点会误判成「没在播」而重启连播。
+     */
+    public boolean isPlaying(ChatMessage m) {
+        if (m == null || !active || current == null) return false;
+        return m == current || (m.id != null && m.id.equals(current.id));
+    }
+
+    private void resetChain() {
+        synchronized (chain) {
+            chaining = false;
+            active = false;
+            chain.clear();
+            chainIndex = -1;
+            failStreak = 0;
+            current = null;
+        }
+    }
+
+    /** 真正发起一条语音的下载 / 解码 / 播放；token 保证异步回来时不会串到已被顶掉的那一趟 */
+    private void playInternal(ChatMessage m) {
+        playInternal(m, false);
+    }
+
+    /**
+     * sep=true：这条语音是自动播放的，开播前先响一声对讲机「滴」，滴完直接播语音。
+     * 连播切到下一条时由 onItemEnded 传 true，滴声正好落在两条语音中间当分隔；
+     * 手动点开的单条与连播第一条传 false，保持原来的干净点播体验。
+     */
+    private void playInternal(ChatMessage m, boolean sep) {
+        if (m == null || TextUtils.isEmpty(m.fileId) || TextUtils.isEmpty(m.channel)) {
+            onItemEnded(false);
+            return;
+        }
+        active = true;
+        current = m;
+        final long myToken = token.incrementAndGet();
         final String channel = m.channel;
         final String fileId = m.fileId;
+        if (chaining) {
+            ChainListener l = chainListener == null ? null : chainListener.get();
+            if (l != null) main.post(() -> {
+                if (myToken == token.get()) l.onChainItem(m);
+            });
+        }
+        // 新的一条开始就停掉旧声音，不等下载完成（避免两条语音叠着播）
+        main.post(this::release);
+        // 不在这里播「滴」：下载 / 解密可能失败或很慢，滴声要等到真正开播那一刻才响，
+        // 见 loadAndPlay 里 start() 之前的判断。
+        loadAndPlay(channel, fileId, myToken, sep);
+    }
+
+    /** 后台线程下载 / 解密语音，回主线程交给 MediaPlayer */
+    private void loadAndPlay(String channel, String fileId, long myToken, boolean sep) {
         new Thread(() -> {
             File cipher = ChatLimits.file(fileId);
             // 客户端本地缓存统一 7 天过期，播放时不重复做时间判断：有文件就直接播，
             // 到期被清理 / 新设备 / 清过缓存才去服务端取（服务端语音另有 24 小时 TTL）。
             if (!cipher.exists() || cipher.length() == 0) {
                 DebugLog.d("Chat", "语音本地无缓存，尝试下载 fileId=" + fileId);
-                if (!ChatClient.get().download(channel, fileId, cipher)) {
-                    DebugLog.d("Chat", "语音下载失败（服务端可能已按 TTL 清理）fileId=" + fileId);
-                    main.post(() -> Toast.makeText(App.get(), "该语音已超过服务端保留时长，且本地无缓存", Toast.LENGTH_SHORT).show());
+                long t0 = System.currentTimeMillis();
+                boolean ok = ChatClient.get().download(channel, fileId, cipher);
+                DebugLog.d("Chat", "语音下载" + (ok ? "完成" : "失败") + " 耗时=" + (System.currentTimeMillis() - t0) + "ms fileId=" + fileId);
+                if (!ok) {
+                    main.post(() -> {
+                        if (myToken != token.get()) return;
+                        // 不写死「已过期」：网络超时 / 半开连接也会走这里，误报 TTL 清理会让人白等
+                        Toast.makeText(App.get(), "语音暂时无法播放，请检查网络或稍后重试", Toast.LENGTH_SHORT).show();
+                        onItemEnded(false);
+                    });
                     return;
                 }
             }
             String path = decode(channel, fileId, cipher);
-            if (path != null) main.post(() -> start(path));
-            else main.post(() -> Toast.makeText(App.get(), "语音解码失败", Toast.LENGTH_SHORT).show());
+            main.post(() -> {
+                if (myToken != token.get()) return;
+                if (path == null) {
+                    Toast.makeText(App.get(), "语音解码失败", Toast.LENGTH_SHORT).show();
+                    onItemEnded(false);
+                } else if (sep) {
+                    // 只有真正要开播了才「滴」：下载 / 解码失败不会白响一声。
+                    // 滴声 0.11 秒，稍等它响完再交给 MediaPlayer，连播两条之间有清晰分隔，
+                    // 又不拖出明显空档 —— 滴一下就直接拨语音。stop() 会自增 token 作废这个回调。
+                    // 滴声音频缩短后等待同步调短，否则滴完了还空等一段，听感反而拖沓。
+                    com.fongmi.android.tv.utils.Notify.playVoiceSep();
+                    main.postDelayed(() -> {
+                        if (myToken == token.get()) start(path, myToken);
+                    }, 115);
+                } else {
+                    start(path, myToken);
+                }
+            });
         }, "chat-voice").start();
     }
 
@@ -85,24 +269,72 @@ public class ChatVoicePlayer {
         }
     }
 
-    /** 主线程：MediaPlayer 只在这里创建/播放 */
-    private void start(String path) {
+    /** 主线程：MediaPlayer 只在这里创建/播放。播完或出错都会驱动连播接下一条 */
+    private void start(String path, final long myToken) {
         release();
         try {
             player = new MediaPlayer();
             player.setDataSource(path);
             player.setOnCompletionListener(mp -> {
-                if (player == mp) release();
+                if (player != mp) return;
+                release();
+                if (myToken == token.get()) onItemEnded(true);
+            });
+            player.setOnErrorListener((mp, what, extra) -> {
+                if (player == mp) {
+                    release();
+                    if (myToken == token.get()) onItemEnded(false);
+                }
+                return true;
             });
             player.setOnPreparedListener(MediaPlayer::start);
             player.prepareAsync();
         } catch (Exception e) {
             release();
+            if (myToken == token.get()) onItemEnded(false);
         }
     }
 
-    /** 停止并释放当前播放 */
+    /** 一条播完 / 失败：连播自动接下一条；失败也不卡住整串，但连续失败多次就收尾 */
+    private void onItemEnded(boolean ok) {
+        synchronized (chain) {
+            if (!chaining) {
+                // 单条播放结束：清掉状态，下次点同一条能正常重播，不会被误当作「再点一次就停」
+                active = false;
+                current = null;
+                return;
+            }
+            failStreak = ok ? 0 : failStreak + 1;
+            if (failStreak >= 3) {
+                DebugLog.d("Chat", "语音连播连续失败，结束");
+                finishChain();
+                return;
+            }
+            chainIndex++;
+            if (chainIndex >= chain.size()) {
+                DebugLog.d("Chat", "语音连播结束 共=" + chain.size());
+                finishChain();
+                return;
+            }
+            playInternal(chain.get(chainIndex), true); // 连播续播的下一条：先「滴」再播，形成两条之间的间隔
+        }
+    }
+
+    /** 仅在持有 chain 锁时调用 */
+    private void finishChain() {
+        chaining = false;
+        active = false;
+        chain.clear();
+        chainIndex = -1;
+        current = null;
+        ChainListener l = chainListener == null ? null : chainListener.get();
+        if (l != null) main.post(() -> l.onChainItem(null)); // null = 连播结束
+    }
+
+    /** 停止并释放当前播放，同时终止连播、作废在途的下载/解码回调 */
     public void stop() {
+        token.incrementAndGet();
+        resetChain();
         main.post(this::release);
     }
 

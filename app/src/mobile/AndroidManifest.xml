@@ -8,6 +8,17 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- 锁屏语音键（仅手机端）：main 清单里已有 RECORD_AUDIO / POST_NOTIFICATIONS / FOREGROUND_SERVICE；
+         这里补的是锁屏场景专属的几项。TV 端清单完全不声明、也不注册任何相关组件。 -->
+    <!-- 全屏 Intent 通知：锁屏之上弹出语音页的唯一合法路径（安卓 14 起还需用户在特殊权限里允许） -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- 前台服务类型 specialUse：服务只持有亮屏广播接收器、不碰麦克风，故不用 microphone 类型 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 声明权限本身不会让 APP 开机自启；接收器在清单里默认禁用，只有用户打开「开机自动启动」
+         才由 ChatLockBootReceiver.setEnabled 启用。BOOT_COMPLETED 是允许启动前台服务的豁免场景 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <supports-screens
         android:anyDensity="true"
         android:resizeable="true"
@@ -162,6 +173,46 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:parentActivityName=".ui.activity.HomeActivity" />
+
+        <!-- 锁屏语音键常驻服务：只监听亮屏 / 熄屏 / 解锁，不录音。默认不启动 ——
+             只有用户在「交流设置 → 后台常驻服务」里打开后，ChatLockService.sync 才启它；
+             不开时走「仅 APP 运行期间有效」的进程内监听，无常驻服务、无常驻通知、不自启。
+             安卓 14 起 specialUse 类型必须附 property 说明用途，否则系统按不合规处理。 -->
+        <service
+            android:name="com.fongmi.android.tv.chat.ChatLockService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="锁屏状态下点亮屏幕时显示语音按键；服务只持有亮屏广播接收器，本身不录音" />
+        </service>
+
+        <!-- 锁屏语音页：显示在锁屏之上、点亮屏幕，但绝不解锁。
+             noHistory + excludeFromRecents + 独立 taskAffinity：关掉就回系统锁屏，
+             不会顺着返回栈进到 APP 内部，也不在最近任务里留残影。 -->
+        <activity
+            android:name="com.fongmi.android.tv.chat.ChatLockActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Lock"
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 默认禁用：只有用户在交流设置里同时打开「后台常驻服务」和「开机自动启动」，
+             ChatLockBootReceiver.setEnabled 才会把它启用。装机后系统开机阶段完全不会拉起本 APP。 -->
+        <receiver
+            android:name="com.fongmi.android.tv.chat.ChatLockBootReceiver"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>
