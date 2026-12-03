@@ -14,6 +14,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.json.JSONObject;
 
@@ -386,12 +388,72 @@ public class ChatManager {
         return ChatManager.clean(name);
     }
 
-    /** 清理缓存：本地聊天库 + 附件 */
-    public void clearCache() {
-        if (!LowSpec.chat()) return;
+    /**
+     * 手动「清除交流模块缓存」：清空本机聊天库、全部附件密文、图片/视频与语音的明文缓存、
+     * 内存里的下载 / 失败标记、首页未读角标，并通知页面清屏。
+     *
+     * 只清本机：服务器地址、昵称、频道、各项开关、局域网 / WebDAV 同步设置一律不动，
+     * 服务端与其它设备上的消息也不受影响。服务端暂存期内的消息在下次进入交流页或重连时
+     * 会自然补拉回来，这里不做任何删除云端数据的动作。
+     *
+     * 文件 IO 较多，调用方请放后台线程。返回删掉的缓存文件数。
+     */
+    public int clearCache() {
+        if (!LowSpec.chat()) return 0;
+        int n = 0;
         ChatDatabase.get().dao().clear();
         File[] files = ChatLimits.dir().listFiles();
-        if (files != null) for (File f : files) if (f.isFile()) f.delete();
+        if (files != null) for (File f : files) if (f.isFile() && f.delete()) n++;
+        n += ChatMedia.clearAll(App.get());
+        n += ChatVoicePlayer.clearDecoded(App.get());
+        ChatConfig.clearUnread();
+        // 在途历史回包会把刚清空的库又填回来：先丢请求、再短暂屏蔽过期回包
+        ChatClient.get().dropPendingHistory(2000);
+        ChatEvent.cleared();
+        ChatEvent.unread();
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "手动清除交流缓存 文件=" + n + " 聊天库已清空");
+        return n;
+    }
+
+    /**
+     * 「按频道清理记录及附件」：只清指定频道在本机的记录和它引用到的附件，
+     * 不退出频道、不动其它频道、不动任何设置，也不删服务端数据。
+     *
+     * 附件密文按 fileId 全局混放在同一个目录（不分频道），所以必须先从该房间记录里
+     * 取出自己引用到的 fileId 再逐个删，不能整目录清空，否则会误删别的频道的语音 / 图片。
+     * 语音明文、媒体明文、内存里的下载标记同样按这批 id 精确清理。
+     *
+     * 文件 IO 较多，调用方请放后台线程。返回删掉的附件文件数。
+     */
+    public int clearChannel(String channel) {
+        return clearChannel(channel, true);
+    }
+
+    /**
+     * notify=false 供「退出并删除本地记录」用：附件一起清掉，但不要发清屏事件，
+     * 否则退出后返回交流页会按 pendingReload 去重新拉一个已经退出的频道。
+     */
+    public int clearChannel(String channel, boolean notify) {
+        if (!LowSpec.chat() || TextUtils.isEmpty(channel)) return 0;
+        String room = ChatCrypto.room(channel);
+        List<String> ids;
+        try {
+            ids = ChatDatabase.get().dao().fileIds(room);
+        } catch (Throwable t) {
+            ids = new ArrayList<>();
+        }
+        if (ids == null) ids = new ArrayList<>();
+        ChatVoicePlayer.get().stop(); // 正在播的可能就是该频道的语音，先停再删明文
+        int n = ChatLimits.deleteFiles(ids);
+        n += ChatMedia.deleteFiles(App.get(), ids);
+        n += ChatVoicePlayer.deleteDecoded(App.get(), ids);
+        ChatDatabase.get().dao().clear(room);
+        // 只丢该房间的在途历史回包，避免清空后又被旧回包填回；其它频道照常补拉
+        ChatClient.get().dropPendingHistory(room, 2000);
+        if (notify) ChatEvent.cleared(channel);
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "按频道清理 " + channel
+                + " 记录已清 附件文件=" + n + " 引用数=" + ids.size() + " notify=" + notify);
+        return n;
     }
 
     public int unread() {

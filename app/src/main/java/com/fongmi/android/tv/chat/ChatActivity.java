@@ -81,6 +81,10 @@ public class ChatActivity extends AppCompatActivity {
     private EditText input;
     private String channel;
     private long before;
+    /** 刚清过交流缓存：回到前台时重绘首屏并重新拉一页，仅此一次 */
+    private boolean pendingReload;
+    /** 本轮页面生命周期里已用本机记录兜底重绘过一次，避免反复读库 */
+    private boolean localRedrawDone;
     private Button voiceBtn;
     private ImageButton switchBtn;
     // 手机端是小图标 ImageButton、TV 端是文字 Button，两者只用到 View.setVisibility
@@ -206,7 +210,8 @@ public class ChatActivity extends AppCompatActivity {
         // 频道可能在交流设置页被切换 / 同步落地，顺手对齐一次；列表本身保留，不做整表重建。
         // 只在配置里真的有频道且和当前不同时才切，避免把「退出频道」后主动清空的空态又填回去。
         String cur = ChatConfig.channel();
-        if (!TextUtils.isEmpty(cur) && !cur.equals(channel)) {
+        boolean switched = !TextUtils.isEmpty(cur) && !cur.equals(channel);
+        if (switched) {
             channel = cur;
             channelView.setText(TextUtils.isEmpty(channel) ? "未选择频道 ▾" : channel + " ▾");
             adapter.set(new ArrayList<ChatMessage>());
@@ -214,6 +219,23 @@ public class ChatActivity extends AppCompatActivity {
         }
         // 断线时立即重连并补拉；已连接则是幂等的设置检查
         ChatClient.get().ensureConnected();
+        // 页面被系统回收后重建、历史回包早于本页注册 EventBus、或服务端回了空历史时，
+        // 列表会空着不重绘。只读本机聊天库补一次首屏，不发 pull，避免每次进页面多一次历史请求。
+        // 每轮页面生命周期最多一次，正常进出（列表非空）完全不触发。
+        if (!localRedrawDone && !pendingReload && adapter != null && adapter.getItemCount() == 0
+                && !TextUtils.isEmpty(channel)) {
+            localRedrawDone = true;
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "列表为空，本机记录重绘首屏");
+            reloadLocalOnly();
+        }
+        // 只在「刚清过缓存」时补拉一次：清缓存让列表空了，用户返回本页时用本地记录重绘首屏，
+        // 并向服务端重新拉一页。其它情况不重复 pull，避免每次进入页面都多发一次历史请求。
+        if (pendingReload && !TextUtils.isEmpty(channel)) {
+            pendingReload = false;
+            localRedrawDone = true;
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "清缓存后回到前台，重绘首屏");
+            loadHistory();
+        }
     }
 
     @Override
@@ -531,31 +553,88 @@ public class ChatActivity extends AppCompatActivity {
     }
 
     private void manageChannels() {
-        String[]chs = ChatConfig.channels();
+        String[] chs = ChatConfig.channels();
         if (chs.length == 0) {
             chooseChannel();
             return;
         }
+        // 最后一项保留原来的「添加频道」入口：三个按钮位让给两个清理功能后，不能把加频道弄丢
+        CharSequence[] items = new CharSequence[chs.length + 1];
+        System.arraycopy(chs, 0, items, 0, chs.length);
+        items[chs.length] = "＋ 添加频道";
         new AlertDialog.Builder(this)
                 .setTitle("频道管理")
-                .setItems(chs, (d, which) -> {
-                    String name = chs[which];
-                    new AlertDialog.Builder(this)
-                            .setTitle("退出频道：" + name)
-                            .setMessage("退出后不再接收该频道消息。服务端暂存期内重新加入仍可看到旧消息。")
-                            .setPositiveButton("仅退出", (dd, ww) -> quit(name, false))
-                            .setNeutralButton("退出并删除本地记录", (dd, ww) -> quit(name, true))
-                            .setNegativeButton("取消", null)
-                            .show();
+                .setItems(items, (d, which) -> {
+                    if (which == chs.length) chooseChannel();
+                    else channelActions(chs[which]);
                 })
-                .setNeutralButton("添加频道", (d, w) -> chooseChannel())
+                .setPositiveButton("全部清理", (d, w) -> confirmClearCache())
+                .setNeutralButton("按频道清理记录及附件", (d, w) -> chooseChannelToClear(chs))
                 .setNegativeButton("关闭", null)
                 .show();
     }
 
+    /** 与「交流设置 → 频道管理」保持同一套动作：单独清理 / 仅退出 / 退出并删记录 */
+    private void channelActions(String name) {
+        String[] actions = {"清理本频道记录及附件", "仅退出频道", "退出并删除本地记录"};
+        new AlertDialog.Builder(this)
+                .setTitle("频道：" + name)
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) confirmClearChannel(name);
+                    else if (which == 1) quit(name, false);
+                    else quit(name, true);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void chooseChannelToClear(String[] chs) {
+        new AlertDialog.Builder(this)
+                .setTitle("按频道清理记录及附件")
+                .setMessage("选择要清理的频道。只清该频道在本机的记录与附件，不退出频道，其它频道和设置不受影响。")
+                .setItems(chs, (d, which) -> confirmClearChannel(chs[which]))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmClearChannel(String name) {
+        new AlertDialog.Builder(this)
+                .setTitle("清理频道：" + name)
+                .setMessage("将清空频道「" + name + "」在本机的对话记录和语音 / 图片 / 附件缓存。\n\n不会退出频道，其它频道的记录与附件、服务器地址、昵称、各项开关和同步设置都保留，服务端与其它设备上的消息不受影响。\n\n本机清掉的记录无法恢复；服务端仍在暂存期内的消息，下次进入该频道或重连时会自动补回。")
+                .setPositiveButton("确认清理", (d, w) -> doClearChannel(name))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doClearChannel(String name) {
+        new Thread(() -> {
+            int n = ChatManager.get().clearChannel(name);
+            runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                    "频道 " + name + " 已清理，删除 " + n + " 个附件文件", Toast.LENGTH_SHORT).show());
+        }, "chat-clear-channel").start();
+    }
+
+    private void confirmClearCache() {
+        new AlertDialog.Builder(this)
+                .setTitle("全部清理")
+                .setMessage("将清空全部频道在本机的对话记录、语音 / 图片 / 附件缓存，以及首页未读角标。\n\n服务器地址、昵称、已加入频道、各项开关和同步设置都会保留，服务端与其它设备上的消息不受影响。\n\n本机清掉的记录无法恢复；服务端仍在暂存期内的消息，下次进入交流页或重连时会自动补回。")
+                .setPositiveButton("确认全部清理", (d, w) -> doClearCache())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doClearCache() {
+        new Thread(() -> {
+            int n = ChatManager.get().clearCache();
+            runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                    "已全部清理，删除 " + n + " 个缓存文件", Toast.LENGTH_SHORT).show());
+        }, "chat-clear-cache").start();
+    }
+
     private void quit(String name, boolean delete) {
         ChatClient.get().leave(name);
-        if (delete) ChatDatabase.get().dao().clear(ChatCrypto.room(name));
+        // 删本地记录时把该频道的附件一起清掉，避免留下永远没人引用的孤儿文件
+        if (delete) ChatManager.get().clearChannel(name, false);
         if (name.equals(channel)) {
             channel = "";
             channelView.setText("未选择频道 ▾");
@@ -569,6 +648,19 @@ public class ChatActivity extends AppCompatActivity {
      * 本地首屏让内容只增不减，网络回来的是增量合并，不会再出现「对话内容回滚」。
      */
     private void loadHistory() {
+        if (TextUtils.isEmpty(channel)) return;
+        final String target = channel;
+        reloadLocalOnly();
+        before = 0;
+        ChatClient.get().pull(target, 0);
+    }
+
+    /**
+     * 只读本机聊天库重绘首屏，不向服务端发 pull。
+     * 用于页面被系统回收重建、历史回包早于 EventBus 注册、或服务端这一页为空时兜底：
+     * 宁可先让用户看到本机记录，也不能让列表一直空着。adapter.merge 按 id 去重，重复调无害。
+     */
+    private void reloadLocalOnly() {
         if (TextUtils.isEmpty(channel)) return;
         final String target = channel;
         final String room = ChatCrypto.room(target);
@@ -586,8 +678,6 @@ public class ChatActivity extends AppCompatActivity {
                 if (adapter.merge(local) > 0 && atBottom) scrollToBottom();
             });
         }, "chat-local-load").start();
-        before = 0;
-        ChatClient.get().pull(target, 0);
     }
 
     private void send() {
@@ -1003,7 +1093,17 @@ public class ChatActivity extends AppCompatActivity {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "历史合并 条数="
                     + (items == null ? 0 : items.size()) + " sync=" + e.isSync()
                     + " before=" + e.getBefore() + " 当前游标=" + before);
-            if (items == null || items.isEmpty()) return;
+            if (items == null || items.isEmpty()) {
+                // 服务端这一页是空的（例如数据卷被重置）：绝不清空列表。若眼前也是一片空白，
+                // 用本机记录兜底重绘一次，别让用户看到「发完了却什么都没有」。
+                if (!localRedrawDone && e.getBefore() <= 0 && adapter != null
+                        && adapter.getItemCount() == 0 && !TextUtils.isEmpty(channel)) {
+                    localRedrawDone = true;
+                    com.fongmi.android.tv.utils.DebugLog.d("Chat", "历史回包为空且列表为空，本机记录重绘首屏");
+                    reloadLocalOnly();
+                }
+                return;
+            }
             long reqBefore = e.getBefore();
             // 首屏 / 后台补拉：有序合并（只增不减）；分页拉更早的一批：合并后保持滚动锚点
             mergeKeepingAnchor(items, !e.isSync() && reqBefore == 0);
@@ -1032,6 +1132,17 @@ public class ChatActivity extends AppCompatActivity {
                 // 不再无脑追加到列表末尾造成顺序倒挂；不在底部时保持正在看的位置。
                 mergeKeepingAnchor(Collections.singletonList(m), false);
             }
+        } else if (e.getType() == ChatEvent.Type.CLEARED) {
+            // 全部清理（channel 为空）必然影响当前列表；按频道清理只在清的正是当前频道时清屏，
+            // 否则用户清的是别的频道，眼前这一页不该跟着消失。
+            String clearedCh = e.getChannel();
+            if (!TextUtils.isEmpty(clearedCh) && !clearedCh.equals(channel)) return;
+            // 不在这里直接 pull（聊天页可能还在后台 / 已销毁），记个标记，等回到前台再重绘并补拉一次。
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "缓存已清除，列表清空 频道="
+                    + (TextUtils.isEmpty(clearedCh) ? "全部" : clearedCh));
+            if (adapter != null) adapter.set(new ArrayList<ChatMessage>());
+            before = 0;
+            pendingReload = true;
         }
     }
 

@@ -26,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -77,9 +78,39 @@ public class ChatClient {
     }
 
     private final Map<String, Deque<PullReq>> pendingPulls = new HashMap<>();
+    /** 手动清缓存后的短暂屏蔽窗口：在途历史回包不能把刚清空的本地库又填回来 */
+    private volatile long dropHistoryUntil = 0;
+    /** 按频道清理时只屏蔽该房间的在途回包，别误伤其它频道正在补拉的历史 */
+    private final Map<String, Long> dropRoomUntil = new ConcurrentHashMap<>();
     private final Runnable reconnect = () -> {
         if (running) connect();
     };
+
+    /**
+     * 配合「清除交流模块缓存」：丢掉所有待配对的历史请求，并在 windowMs 内只屏蔽「配不到请求的旧回包」。
+     * 不碰实时消息、不断连接、不改任何设置。清缓存后用户返回交流页会重新 pull，那个请求能配上，
+     * 照常返回服务端仍在暂存期内的消息；只有清空前飞出去、已无请求可配的回包才会被丢掉。
+     */
+    public void dropPendingHistory(long windowMs) {
+        synchronized (pendingPulls) {
+            pendingPulls.clear();
+        }
+        dropRoomUntil.clear();
+        dropHistoryUntil = SystemClock.elapsedRealtime() + Math.max(0, windowMs);
+    }
+
+    /**
+     * 按频道清理专用：只丢该房间待配对的历史请求、只屏蔽该房间的在途回包。
+     * 其它频道的补拉、实时消息、连接状态都不受影响。
+     */
+    public void dropPendingHistory(String room, long windowMs) {
+        if (TextUtils.isEmpty(room)) return;
+        synchronized (pendingPulls) {
+            Deque<PullReq> q = pendingPulls.get(room);
+            if (q != null) q.clear();
+        }
+        dropRoomUntil.put(room, SystemClock.elapsedRealtime() + Math.max(0, windowMs));
+    }
 
     public static ChatClient get() {
         return INSTANCE;
@@ -563,6 +594,14 @@ public class ChatClient {
         synchronized (pendingPulls) {
             Deque<PullReq> q = pendingPulls.get(room);
             req = q == null ? null : q.pollFirst();
+        }
+        // 清缓存时 pendingPulls 被清空：清空前就飞出去的旧回包配不到请求，落库会把刚清干净的
+        // 本机记录又填回来，窗口内直接丢弃。清缓存之后主动发起的新 pull 能配上请求，照常处理。
+        long now = SystemClock.elapsedRealtime();
+        Long roomUntil = dropRoomUntil.get(room);
+        if (req == null && (now < dropHistoryUntil || (roomUntil != null && now < roomUntil))) {
+            DebugLog.d("Chat", "忽略清缓存前的在途历史回包 room=" + room);
+            return;
         }
         String channel = channelOfRoom(room);
         if (channel == null) {

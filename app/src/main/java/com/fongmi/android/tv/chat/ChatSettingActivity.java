@@ -102,7 +102,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         root.addView(title, titleLp);
 
         TextView tip = new TextView(this);
-        tip.setText("服务器、昵称、频道、消息通知、提示音及其音源选择、自动播放语音及其全屏观影例外都集中在此设置。对话记录与附件仅存本机，不参与局域网 / WebDAV 同步。");
+        tip.setText("服务器、昵称、频道、消息通知、提示音及其音源选择、自动播放语音及其全屏观影例外都集中在此设置。「频道管理」里可按频道或全部清理记录与附件，页面底部也有「清除交流模块缓存」。对话记录与附件仅存本机，不参与局域网 / WebDAV 同步。");
         tip.setTextColor(0xFFAAAAAA);
         tip.setTextSize(tv ? 15 : 13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-2, -2);
@@ -124,7 +124,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         chLp.bottomMargin = dp(8);
         root.addView(channelView, chLp);
         addButton(root, "切换 / 添加频道", v -> chooseChannel());
-        addButton(root, "频道管理（退出频道）", v -> manageChannels());
+        addButton(root, "频道管理 / 清理记录", v -> manageChannels());
 
         addSection(root, "消息通知设置");
         notifyBox = addCheck(root, "新消息通知（交流页外弹出系统通知）", ChatConfig.notifyOnPlay());
@@ -147,6 +147,10 @@ public class ChatSettingActivity extends AppCompatActivity {
 
         addSection(root, "未读提醒");
         badgeBox = addCheck(root, "首页交流图标显示未读提醒", ChatConfig.badgeEnabled());
+
+        addSection(root, "本机缓存");
+        addButton(root, "清除交流模块缓存", v -> confirmClearCache());
+        addHint(root, "清空全部频道在本机的对话记录、语音 / 图片 / 附件缓存和首页未读角标，等价于「频道管理 → 全部清理」。只想清某一个频道，请用「频道管理 → 按频道清理记录及附件」。服务器地址、昵称、频道、各项开关与同步设置都会保留，服务端和其它设备上的消息也不受影响。本机清掉的记录无法恢复，但服务端仍在暂存期内的消息，下次进入交流页或重连时会自动补回。");
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -360,21 +364,76 @@ public class ChatSettingActivity extends AppCompatActivity {
             chooseChannel();
             return;
         }
+        // 频道列表点开是「这个频道要做什么」：单独清理、仅退出、退出并删记录。
+        // 两个清理功能按钮放在同一层，按频道 / 全部两种粒度，避免用户到处找入口。
         new AlertDialog.Builder(this)
                 .setTitle("频道管理")
-                .setItems(chs, (d, which) -> {
-                    String name = chs[which];
-                    new AlertDialog.Builder(this)
-                            .setTitle("退出频道：" + name)
-                            .setMessage("退出后不再接收该频道消息。服务端暂存期内重新加入仍可看到旧消息。")
-                            .setPositiveButton("仅退出", (dd, ww) -> quit(name, false))
-                            .setNeutralButton("退出并删除本地记录", (dd, ww) -> quit(name, true))
-                            .setNegativeButton("取消", null)
-                            .show();
-                })
-                .setNeutralButton("切换 / 添加频道", (d, w) -> chooseChannel())
+                .setItems(chs, (d, which) -> channelActions(chs[which]))
+                .setPositiveButton("全部清理", (d, w) -> confirmClearCache())
+                .setNeutralButton("按频道清理记录及附件", (d, w) -> chooseChannelToClear(chs))
                 .setNegativeButton("关闭", null)
                 .show();
+    }
+
+    /** 点某个频道：单独清理 / 仅退出 / 退出并删记录，三个动作分清楚，别把「清理」和「退出」混成一个 */
+    private void channelActions(String name) {
+        String[] actions = {"清理本频道记录及附件", "仅退出频道", "退出并删除本地记录"};
+        new AlertDialog.Builder(this)
+                .setTitle("频道：" + name)
+                .setItems(actions, (d, which) -> {
+                    if (which == 0) confirmClearChannel(name);
+                    else if (which == 1) quit(name, false);
+                    else quit(name, true);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 「按频道清理」按钮：先选频道再确认，避免误清当前正在用的频道 */
+    private void chooseChannelToClear(String[] chs) {
+        new AlertDialog.Builder(this)
+                .setTitle("按频道清理记录及附件")
+                .setMessage("选择要清理的频道。只清该频道在本机的记录与附件，不退出频道，其它频道和设置不受影响。")
+                .setItems(chs, (d, which) -> confirmClearChannel(chs[which]))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 按频道清理不可恢复，二次确认；明确不退出频道、不动其它频道和云端 */
+    private void confirmClearChannel(String name) {
+        new AlertDialog.Builder(this)
+                .setTitle("清理频道：" + name)
+                .setMessage("将清空频道「" + name + "」在本机的对话记录和语音 / 图片 / 附件缓存。\n\n不会退出频道，其它频道的记录与附件、服务器地址、昵称、各项开关和同步设置都保留，服务端与其它设备上的消息不受影响。\n\n本机清掉的记录无法恢复；服务端仍在暂存期内的消息，下次进入该频道或重连时会自动补回。")
+                .setPositiveButton("确认清理", (d, w) -> doClearChannel(name))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doClearChannel(String name) {
+        new Thread(() -> {
+            int n = ChatManager.get().clearChannel(name);
+            runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                    "频道 " + name + " 已清理，删除 " + n + " 个附件文件", Toast.LENGTH_SHORT).show());
+        }, "chat-clear-channel").start();
+    }
+
+    /** 全部清理 = 清空本机全部频道记录与附件，误触代价高，必须二次确认；与「频道管理 → 全部清理」共用 */
+    private void confirmClearCache() {
+        new AlertDialog.Builder(this)
+                .setTitle("全部清理")
+                .setMessage("将清空全部频道在本机的对话记录、语音 / 图片 / 附件缓存，以及首页未读角标。\n\n服务器地址、昵称、已加入频道、各项开关和同步设置都会保留，服务端与其它设备上的消息不受影响。\n\n本机清掉的记录无法恢复；服务端仍在暂存期内的消息，下次进入交流页或重连时会自动补回。")
+                .setPositiveButton("确认全部清理", (d, w) -> doClearCache())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doClearCache() {
+        // 清库 + 删文件都在后台，避免 TV 盒子上大量文件 IO 卡住主线程
+        new Thread(() -> {
+            int n = ChatManager.get().clearCache();
+            runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                    "交流缓存已清除，删除 " + n + " 个缓存文件", Toast.LENGTH_SHORT).show());
+        }, "chat-clear-cache").start();
     }
 
     private void quit(String name, boolean delete) {
@@ -382,7 +441,8 @@ public class ChatSettingActivity extends AppCompatActivity {
         // 所以要先把退出前的当前频道存下来，否则下面用 ChatConfig.channel() 判断永远不成立、显示不更新。
         String current = ChatConfig.channel();
         ChatClient.get().leave(name);
-        if (delete) ChatDatabase.get().dao().clear(ChatCrypto.room(name));
+        // 删本地记录时把该频道的附件一起清掉，避免留下永远没人引用的孤儿密文 / 明文文件
+        if (delete) ChatManager.get().clearChannel(name, false);
         ChatConfig.removeChannel(name);
         if (name.equals(current)) channelView.setText("未选择频道");
         ChatClient.get().checkSettings();

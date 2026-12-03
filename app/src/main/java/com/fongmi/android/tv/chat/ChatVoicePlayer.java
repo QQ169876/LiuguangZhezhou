@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.chat;
 
+import android.content.Context;
 import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
@@ -103,6 +104,39 @@ public class ChatVoicePlayer {
     /** 停止并释放当前播放 */
     public void stop() {
         main.post(this::release);
+    }
+
+    /**
+     * 手动「清除交流模块缓存」：先停掉正在播的语音，再删掉解密出来的 .m4a 明文临时文件。
+     * 语音密文在 ChatLimits.dir() 由 ChatManager.clearCache() 统一删，这里只管 cacheDir 下
+     * 「32 位 fileId + .m4a」这类明文，避免误删其它模块放在 cacheDir 的音频。返回删除数量。
+     */
+    public static int clearDecoded(Context ctx) {
+        get().stop();
+        return deleteDecodedFiles(ctx, null);
+    }
+
+    /** 按频道清理：只删该频道引用到的语音明文临时文件，其它频道正在听的不动 */
+    public static int deleteDecoded(Context ctx, java.util.Collection<String> ids) {
+        return deleteDecodedFiles(ctx, ids);
+    }
+
+    /** ids 为 null 表示全部删除 */
+    private static int deleteDecodedFiles(Context ctx, java.util.Collection<String> ids) {
+        File[] files = ctx.getApplicationContext().getCacheDir().listFiles();
+        if (files == null) return 0;
+        java.util.Set<String> idSet = ids == null ? null : new java.util.HashSet<>(ids);
+        int n = 0;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String name = f.getName();
+            if (name.length() != 36 || !name.endsWith(".m4a")) continue;
+            String id = name.substring(0, 32);
+            if (!id.matches("[0-9a-fA-F]{32}")) continue;
+            if (idSet != null && !idSet.contains(id)) continue;
+            if (f.delete()) n++;
+        }
+        return n;
     }
 
     private void release() {

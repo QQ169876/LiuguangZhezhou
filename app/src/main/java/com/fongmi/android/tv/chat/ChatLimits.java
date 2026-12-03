@@ -55,6 +55,18 @@ public class ChatLimits {
         return new File(dir(), id + ".bin");
     }
 
+    /** 按频道清理：只删这个频道记录引用到的附件密文，不动其它频道的缓存。返回删除数 */
+    public static int deleteFiles(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        int n = 0;
+        for (String id : ids) {
+            if (id == null || id.isEmpty()) continue;
+            File f = file(id);
+            if (f.isFile() && f.delete()) n++;
+        }
+        return n;
+    }
+
     /**
      * 清理超过 7 天的本地附件 —— 语音与其它附件一视同仁，不再特殊保留。
      * 客户端本地缓存统一 7 天过期：TV 盒子 / 电视存储空间有限，到期自动删除省空间；

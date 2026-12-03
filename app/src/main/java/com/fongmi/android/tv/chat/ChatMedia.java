@@ -185,6 +185,53 @@ public final class ChatMedia {
         return n;
     }
 
+    /**
+     * 手动「清除交流模块缓存」：删掉全部媒体明文缓存，并重置内存里的下载 / 失败 / 尺寸标记。
+     * 不重置会让刚清完缓存的列表仍以为某条附件「下载失败」或沿用旧宽高，看着像没清干净。
+     * 返回删掉的明文文件数。
+     */
+    public static int clearAll(Context ctx) {
+        IN_FLIGHT.clear();
+        FAILED.clear();
+        SIZES.clear();
+        File[] files = dir(ctx).listFiles();
+        if (files == null) return 0;
+        int n = 0;
+        for (File f : files) {
+            if (f.isFile() && f.delete()) n++;
+        }
+        return n;
+    }
+
+    /**
+     * 按频道清理：明文文件名是「safe(fileId) + 真实扩展名」，只删引用到的那批 fileId，
+     * 同时把这些 id 从内存标记里摘掉，保证下次进入能重新下载。返回删除数。
+     */
+    public static int deleteFiles(Context ctx, java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        java.util.Set<String> stems = new java.util.HashSet<>();
+        for (String id : ids) {
+            if (id == null || id.isEmpty()) continue;
+            stems.add(safe(id));
+            // 内存标记用的是原始 fileId（prepareAsync / ensureSize 的 key），一并摘掉
+            IN_FLIGHT.remove(id);
+            FAILED.remove(id);
+            SIZES.remove(id);
+        }
+        if (stems.isEmpty()) return 0;
+        File[] files = dir(ctx).listFiles();
+        if (files == null) return 0;
+        int n = 0;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String name = f.getName();
+            int dot = name.lastIndexOf('.');
+            String stem = dot > 0 ? name.substring(0, dot) : name;
+            if (stems.contains(stem) && f.delete()) n++;
+        }
+        return n;
+    }
+
     private static byte[] readAll(File f) throws Exception {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         FileInputStream in = new FileInputStream(f);

@@ -34,6 +34,10 @@ public interface ChatDao {
     @Query("DELETE FROM chat_message WHERE id = :id")
     void delete(String id);
 
+    /** 按频道清理附件时用：取出该房间所有消息引用的附件 id，避免误删其它频道的密文缓存 */
+    @Query("SELECT fileId FROM chat_message WHERE room = :room AND fileId IS NOT NULL AND fileId != ''")
+    List<String> fileIds(String room);
+
     @Query("SELECT COUNT(*) FROM chat_message WHERE room = :room AND read = 0")
     int unread(String room);
 

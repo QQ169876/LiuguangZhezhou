@@ -9,6 +9,8 @@ public class ChatEvent {
 
     private final Type type;
     private String room;
+    /** 清理事件作用到的频道名；空 = 全部清理，非空 = 只清该频道 */
+    private String channel;
     private String id;
     private String code;
     private String msg;
@@ -23,7 +25,7 @@ public class ChatEvent {
     private long seq;
     private long ts;
 
-    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD, REMOVE }
+    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD, REMOVE, CLEARED }
 
     private ChatEvent(Type type) {
         this.type = type;
@@ -32,6 +34,18 @@ public class ChatEvent {
     /** 未读计数变化：通知首页刷新交流图标角标，不携带具体内容 */
     public static void unread() {
         EventBus.getDefault().post(new ChatEvent(Type.UNREAD));
+    }
+
+    /** 全部清理：交流页据此清屏、游标归零，首页角标一并归零 */
+    public static void cleared() {
+        cleared(null);
+    }
+
+    /** 清理指定频道：只清该频道；交流页当前不在该频道时不动画列表。channel 为空等价于全部清理 */
+    public static void cleared(String channel) {
+        ChatEvent e = new ChatEvent(Type.CLEARED);
+        e.channel = channel;
+        EventBus.getDefault().post(e);
     }
 
     public static void connected() {
@@ -92,6 +106,11 @@ public class ChatEvent {
 
     public String getRoom() {
         return room;
+    }
+
+    /** 清理事件的目标频道；空表示全部清理 */
+    public String getChannel() {
+        return channel;
     }
 
     public String getId() {
