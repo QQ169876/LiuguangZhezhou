@@ -58,6 +58,9 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox toneBox;
     private Button tonePickBtn;
     private String pendingTone;
+    /** 「滋」间隔提示音音量：0~100，默认 50。选中不立即落盘，和音源一样点「保存」才生效 */
+    private Button sepVolBtn;
+    private int pendingSepVolume;
     private CheckBox muteFullBox;
     private CheckBox autoVoiceBox;
     private CheckBox noVoiceFullBox;
@@ -186,7 +189,10 @@ public class ChatSettingActivity extends AppCompatActivity {
         pendingTone = ChatConfig.tone();
         tonePickBtn = addButton(root, toneLabel(), v -> chooseTone());
         addButton(root, "试听当前提示音", v -> com.fongmi.android.tv.utils.Notify.playChatTone(pendingTone));
-        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「一声光」（0.33 秒，原来两声「咣咣」已按您的要求改成一声），备选「奶声猫叫」（0.38 秒）。选中后可直接试听，保存后生效；此选择参与局域网 / WebDAV 同步。一条新消息只出一声：「光」给文字 / 图片消息，也给没开自动播放的语音消息；开了自动播放的语音消息改响下面那声「滋」（建伍启麦音），不再「光」完又「滋」。关掉上面的总开关后，「光」这路全都不响。");
+        // 「滋」那声启麦音的音量单独可调（马先生 2026-12-04：默认 50%，太响可再往下调）
+        pendingSepVolume = ChatConfig.sepVolume();
+        sepVolBtn = addButton(root, sepVolumeLabel(), v -> chooseSepVolume());
+        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「一声光」（0.33 秒，原来两声「咣咣」已按您的要求改成一声），备选「奶声猫叫」（0.38 秒）。选中后可直接试听，保存后生效；此选择参与局域网 / WebDAV 同步。一条新消息只出一声：「光」给文字 / 图片消息，也给没开自动播放的语音消息；开了自动播放的语音消息改响下面那声「滋」（建伍启麦音），不再「光」完又「滋」。关掉上面的总开关后，「光」这路全都不响。「间隔提示音音量大小」只管「滋」这一声，默认 50%（原来的一半），可调到 0% 静音或 100% 恢复原音量；它只在本机生效，不参与同步。");
         muteFullBox = addCheck(root, "全屏播放时新消息静音", ChatConfig.muteFullscreen());
         overlayBox = addCheck(root, "播放时显示交流浮层", ChatConfig.overlayOnPlay());
         addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。「全屏播放时新消息静音」只静提示音，不管通知横幅 / 浮层 / 未读角标，也不决定语音消息要不要自动播放（那由下面「自动播放语音消息」单独控制），两者互不影响。");
@@ -195,8 +201,8 @@ public class ChatSettingActivity extends AppCompatActivity {
         autoVoiceBox = addCheck(root, "自动播放语音消息（任何状态下）", ChatConfig.autoPlayVoice());
         noVoiceFullBox = addCheck(root, "全屏观影时不自动播放语音消息", ChatConfig.noAutoVoiceFullscreen());
         voiceHint = addHint(root, "");
-        addButton(root, "试听「滋」一声（自动播放语音前 / 连续语音之间）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep());
-        addHint(root, "自动播放的语音消息会先响一声短促的「启麦音」，然后直接播语音；连续播放时它就是两条语音之间的分隔，像对讲机换人说话。这声音取自真实对讲机「FS1200（建伍）」启麦音效（约 0.11 秒），不再是合成的纯音「滴」，在电视上也不刺耳。手动点开的语音不响。「光」与这一声「滋」二选一：语音消息开了自动播放就只出「滋」，没开自动播放（以及文字 / 图片消息）就只出「光」，一条消息绝不叠两声；连续语音之间也是这一声「滋」在分隔。此音不参与同步。");
+        addButton(root, "试听「滋」一声（按上面选的音量）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep(pendingSepVolume));
+        addHint(root, "自动播放的语音消息会先响一声短促的「启麦音」，然后直接播语音；连续播放时它就是两条语音之间的分隔，像对讲机换人说话。这声音取自真实对讲机「FS1200（建伍）」启麦音效（约 0.11 秒），不再是合成的纯音「滴」，在电视上也不刺耳。手动点开的语音不响。「光」与这一声「滋」二选一：语音消息开了自动播放就只出「滋」，没开自动播放（以及文字 / 图片消息）就只出「光」，一条消息绝不叠两声；连续语音之间也是这一声「滋」在分隔。音量在「消息通知设置」里的「间隔提示音音量大小」调整，默认 50%，选中即可回来试听；此音与其音量都不参与同步。");
         // 两级开关不是并列关系：总开关关时例外项无意义，置灰并明确说明，避免用户以为勾了就生效。
         // 另外「锁屏语音键」依赖这个总开关：关掉它就必须连带关闭锁屏键，否则功能会静默失效。
         autoVoiceBox.setOnCheckedChangeListener((button, checked) -> {
@@ -661,6 +667,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         ChatConfig.noAutoVoiceFullscreen(noVoiceFullBox.isChecked());
         ChatConfig.msgTone(toneBox.isChecked());
         ChatConfig.tone(pendingTone);
+        ChatConfig.sepVolume(pendingSepVolume);
         ChatConfig.muteFullscreen(muteFullBox.isChecked());
         ChatConfig.badgeEnabled(badgeBox.isChecked());
         // 锁屏语音键一组：先落盘，再按新值对齐运行状态（关 / 仅 APP 运行期间 / 常驻 + 开机自启）。
@@ -685,6 +692,35 @@ public class ChatSettingActivity extends AppCompatActivity {
 
     private String toneLabel() {
         return "提示音：" + (ChatConfig.TONE_MEOW.equals(pendingTone) ? "奶声猫叫" : "一声光") + "（点击切换）";
+    }
+
+    private String sepVolumeLabel() {
+        return "间隔提示音音量大小：" + pendingSepVolume + "%"
+                + (pendingSepVolume == 0 ? "（静音）" : "") + "（点击调整，默认 50%）";
+    }
+
+    /** 「滋」间隔提示音音量单选：选中即按该音量试听一声，保存才落地；本机独有，不参与同步 */
+    private void chooseSepVolume() {
+        final int[] values = {0, 25, 50, 75, 100};
+        String[] labels = new String[values.length];
+        for (int i = 0; i < values.length; i++) {
+            labels[i] = values[i] + "%"
+                    + (values[i] == 0 ? "（静音，不发声但保留语音间隔）" : "")
+                    + (values[i] == 50 ? "（默认，原来的一半）" : "")
+                    + (values[i] == 100 ? "（原来的音量）" : "");
+        }
+        int current = 0;
+        for (int i = 0; i < values.length; i++) if (values[i] == pendingSepVolume) current = i;
+        new AlertDialog.Builder(this)
+                .setTitle("间隔提示音音量大小")
+                .setSingleChoiceItems(labels, current, (d, which) -> {
+                    pendingSepVolume = values[which];
+                    sepVolBtn.setText(sepVolumeLabel());
+                    com.fongmi.android.tv.utils.Notify.playVoiceSep(pendingSepVolume);
+                    d.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** 提示音音源单选：选中即试听，保存才落地；返回不保存时不会改动现有设置 */

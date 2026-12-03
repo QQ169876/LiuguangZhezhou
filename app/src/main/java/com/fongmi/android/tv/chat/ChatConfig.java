@@ -15,7 +15,8 @@ import java.util.Locale;
  * 所有键集中在此，避免散落。
  *
  * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」「输入框语音/文字模式」
- * 「锁屏语音键开关」「后台常驻服务开关」「开机自动启动开关」「锁屏显示消息开关」「锁屏新消息信号」「锁屏媒体卡片开关」以外的设置
+ * 「锁屏语音键开关」「后台常驻服务开关」「开机自动启动开关」「锁屏显示消息开关」「锁屏新消息信号」「锁屏媒体卡片开关」
+ * 「间隔提示音音量」「服务器迁移标记与测速入口下标」以外的设置
  * （服务器/已加入频道列表/浮层/消息通知/提示音开关/提示音音源选择/全屏播放静音/自动播放语音/全屏观影不自动播放语音/未读提醒开关）
  * 都存在 Prefers。局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat），
  * WebDAV 同步走全量 Prefers；两条路径都不带昵称 —— 昵称是每台设备自己的身份，同步过去会多台顶同一个名字、
@@ -86,6 +87,12 @@ public class ChatConfig {
     /** 锁屏媒体控制卡片（仅手机端，默认开）：与「锁屏语音键」全屏页是两条独立路子，互不依赖。
      *  本机独有，见 isLocalOnlyKey() ⑪ */
     private static final String KEY_MEDIA_CARD = "chat_media_card";
+    /** 间隔提示音「滋」的音量（0~100，默认 50）：只作用于自动播放语音前 / 连续语音之间那一声启麦音，
+     *  不改动「光」/ 猫叫的音源与音量。手机与 TV 扬声器差异大，每台设备各自调，本机独有，
+     *  见 isLocalOnlyKey() ⑬。马先生 2026-12-04：反馈「滋」太响，改为可设置项，默认 50%（原来的一半）。 */
+    private static final String KEY_SEP_VOLUME = "chat_sep_volume";
+    /** 间隔提示音的基准电平：100% 时用这个值，50% 正好是原来的一半（约 -6dB），0% 直接不响 */
+    public static final float SEP_VOLUME_BASE = 0.85f;
 
     public static String pepper() {
         return PEPPER;
@@ -298,6 +305,23 @@ public class ChatConfig {
     }
 
     /**
+     * 「滋」间隔提示音音量：0~100（百分比），默认 50。
+     * 只作用于自动播放语音前 / 连续语音之间那一声启麦音，不动「光」/ 猫叫那条新消息提示音。
+     * 100% 等于原来的固定电平 0.85f，50% 就是它的一半（约 -6dB），0% 完全静音（但仍保留分隔节奏）。
+     * 手机与 TV 的扬声器 / 功放差异很大，这项是每台设备各自的听感偏好，本机独有、不参与任何同步，
+     * 也不进设置分享码与备份还原 —— 同步过去等于把一台设备的音量硬套到另一台上。
+     * 读取时钳制到 0~100：老版本同步包、分享码、备份里若混进越界值也不至于让 SoundPool 报错。
+     */
+    public static int sepVolume() {
+        int v = Prefers.getInt(KEY_SEP_VOLUME, 50);
+        return v < 0 ? 0 : (v > 100 ? 100 : v);
+    }
+
+    public static void sepVolume(int percent) {
+        Prefers.put(KEY_SEP_VOLUME, percent < 0 ? 0 : (percent > 100 ? 100 : percent));
+    }
+
+    /**
      * 全屏播放时新消息静音：默认开。看片全屏收到新消息时不响提示音，
      * 但不影响通知横幅 / 浮层 / 未读角标，也不影响语音消息是否自动播放
      * （那由 autoPlayVoice() + noAutoVoiceFullscreen() 两个开关决定），更不影响手动点开语音。
@@ -462,6 +486,8 @@ public class ChatConfig {
      * ⑫ chat_server_v2 / chat_server_index 服务器迁移标记与测速选中的入口下标：纯粹是本机网络状况
      *    （移动 / 电信 / 联通到三个平替域名的快慢各不相同），同步过去等于把这台设备测出来的
      *    「最快」硬套到另一台网络完全不同的设备上，反而更慢。服务器地址本身 chat_server 仍照常同步。
+     * ⑬ chat_sep_volume「滋」间隔提示音音量：手机与 TV 扬声器 / 功放差异大，每台设备各自的听感偏好，
+     *    同步过去等于把一台的音量硬套到另一台。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
@@ -470,7 +496,8 @@ public class ChatConfig {
                 || KEY_LOCK_VOICE.equals(key) || KEY_LOCK_FOREGROUND.equals(key)
                 || KEY_LOCK_BOOT.equals(key) || KEY_LOCK_SHOW_MESSAGE.equals(key)
                 || KEY_LOCK_UNREAD.equals(key) || KEY_MEDIA_CARD.equals(key)
-                || KEY_SERVER_MIGRATED.equals(key) || KEY_SERVER_INDEX.equals(key);
+                || KEY_SERVER_MIGRATED.equals(key) || KEY_SERVER_INDEX.equals(key)
+                || KEY_SEP_VOLUME.equals(key);
     }
 
     /**

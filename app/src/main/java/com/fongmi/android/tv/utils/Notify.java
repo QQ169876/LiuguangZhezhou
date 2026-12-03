@@ -243,13 +243,26 @@ public class Notify {
      * 不受 ChatConfig.msgTone() / tone() 开关控制，也不参与交流设置的同步。
      * 会自动播放的语音消息在 ChatClient.notifyGlobal 里不再响「光」，一条消息只出这一声，
      * 不会再出现「光」完又「滴」的重复；文字 / 图片消息仍照常响「光」。
+     *
+     * 音量（马先生 2026-12-04）：反馈这一声太响，改为「交流设置 → 消息通知设置」里的
+     * 「间隔提示音音量大小」（默认 50%，0~100 可调，本机独有、不参与同步）。
+     * 100% = 原来的 0.85f 电平，50% 即原来的一半，0% 静音但仍保留语音之间的分隔节奏。
+     * 设置页试听走 playVoiceSep(int)，用尚未保存的选项值，方便边调边听。
      */
     public static void playVoiceSep() {
+        playVoiceSep(ChatConfig.sepVolume());
+    }
+
+    /** 指定音量播放：设置页按未保存的候选值试听用；0% 只静音，不打断后续语音播放 */
+    public static void playVoiceSep(int percent) {
+        int p = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+        if (p == 0) return;
         try {
             Tone t = Tone.INSTANCE;
             if (t.pool == null) return;
             if (!Boolean.TRUE.equals(t.loaded.get(t.sep))) return;
-            t.pool.play(t.sep, 0.85f, 0.85f, 1, 0, 1f);
+            float vol = ChatConfig.SEP_VOLUME_BASE * p / 100f;
+            t.pool.play(t.sep, vol, vol, 1, 0, 1f);
         } catch (Throwable ignored) {
         }
     }

@@ -10,7 +10,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Build;
-import android.os.Bundle;
 import android.text.TextUtils;
 
 import androidx.core.app.NotificationCompat;
@@ -43,12 +42,21 @@ import com.fongmi.android.tv.utils.Util;
  *  4) 安卓 14 起 USE_FULL_SCREEN_INTENT 默认不授予非通话类应用，小米还有「后台弹出界面」开关。
  *
  * 修复（5.6.212）：
- *  · 拉起不再依赖 fullScreenIntent 自动弹：用带「允许后台启动 Activity」豁免的 PendingIntent
- *    直接启动（安卓 14+ 官方豁免路径，反射调用以兼容各 SDK），低版本保留 startActivity 兜底；
  *  · isShowing() 改成「真的处于 resumed」语义，熄屏后不会误判；
  *  · 每次亮屏先 cancel 再 notify 同一个通知 id，让系统重新评估 fullScreenIntent；
  *  · 650ms 后校验页面是否真的起来，没起来再兜底一次，并把权限 / 渠道状态写进日志，
  *    下次看日志就能一眼分清是权限没给、渠道被降级，还是 ROM 拦了后台弹窗。
+ *
+ * 5.6.212 的回归与修正（2026-12-04 马先生反馈「彻底拉不起来」，日志实测每次亮屏必崩）：
+ *  · 当时为了绕开后台启动限制，把 setPendingIntentBackgroundActivityStartMode 的
+ *    ActivityOptions 塞进了 PendingIntent.getActivity() 的【创建】参数。系统明确不允许：
+ *    IllegalArgumentException: pendingIntentBackgroundActivityStartMode must not be set
+ *    when creating a PendingIntent。亮屏广播接收器直接抛异常，通知没发、页面没拉、校验没跑，
+ *    CrashGuard 兜成 swallow:main-app（APP 不崩，但锁屏页永远起不来）。
+ *  · 这个 mode 只能放在【发送】PendingIntent 时的 options 里，见 launch()。
+ *  · 创建 PendingIntent 一律用普通 immutable PI，且整段兜住异常；创建失败也只降级，
+ *    绝不再让 SCREEN_ON 广播把功能带崩。日志同时证实 canUseFullScreenIntent=已允许、
+ *    渠道 importance=4，所以只要不崩，全屏通知这条官方豁免路径本来就能把页面拉起来。
  */
 public final class ChatLockWake {
 
@@ -147,38 +155,42 @@ public final class ChatLockWake {
     }
 
     /**
-     * 带「允许后台启动 Activity」豁免的 PendingIntent。
-     * 安卓 14（API 34）起系统允许 PendingIntent 显式声明豁免后台启动限制，
-     * 这是给来电 / 闹钟 / 锁屏页这类场景的官方通道，不会像 startActivity 那样被静默拒绝。
-     * 用反射取常量与方法，避免个别 SDK 版本符号差异导致编译失败；取不到就退回普通 PendingIntent。
+     * 亮屏通知与拉起共用的 PendingIntent：只做最普通的 immutable PI。
+     *
+     * 千万别在这里传 ActivityOptions —— 5.6.212 就是把
+     * setPendingIntentBackgroundActivityStartMode 塞进 getActivity() 的创建参数，
+     * 系统抛 IllegalArgumentException 把 SCREEN_ON 广播打崩，锁屏页彻底拉不起来。
+     * 那个 mode 是【发送】时的选项，放在 launch() 里才对。
      */
     private static PendingIntent pendingIntent(Context app, Intent open) {
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        Bundle options = null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        try {
+            return PendingIntent.getActivity(app, 1, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        } catch (Throwable e) {
+            // 个别 ROM 对 immutable 有怪癖：退到普通 PI，也绝不让亮屏广播崩
+            DebugLog.d(TAG, "亮屏 PendingIntent 创建失败，退普通 PI " + e);
             try {
-                ActivityOptions o = ActivityOptions.makeBasic();
-                Class<?> c = ActivityOptions.class;
-                int allowed = c.getField("MODE_BACKGROUND_ACTIVITY_START_ALLOWED").getInt(null);
-                c.getMethod("setPendingIntentBackgroundActivityStartMode", int.class).invoke(o, allowed);
-                options = o.toBundle();
-            } catch (Throwable e) {
-                DebugLog.d(TAG, "后台启动豁免不可用，退回普通拉起 " + e);
+                return PendingIntent.getActivity(app, 1, open, PendingIntent.FLAG_UPDATE_CURRENT);
+            } catch (Throwable e2) {
+                DebugLog.d(TAG, "亮屏 PendingIntent 彻底创建失败 " + e2);
+                return null;
             }
         }
-        return options == null
-                ? PendingIntent.getActivity(app, 1, open, flags)
-                : PendingIntent.getActivity(app, 1, open, flags, options);
     }
 
     private static void launch(Context app, Intent open, PendingIntent pi) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        // 安卓 14+ 的后台启动豁免：mode 必须放在 send() 的 options 里，不能放在创建 PI 时。
+        // 即便这个通道被 ROM 拒绝，也只是回到 startActivity；全屏通知 + 校验兜底仍在。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && pi != null) {
             try {
-                pi.send(); // 带豁免，系统不会因为「应用在后台」而静默丢弃
-                DebugLog.d(TAG, "亮屏拉起：PendingIntent 豁免方式");
+                ActivityOptions o = ActivityOptions.makeBasic();
+                o.setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                pi.send(app, 0, null, null, null, null, o.toBundle());
+                DebugLog.d(TAG, "亮屏拉起：PendingIntent 发送时豁免方式");
                 return;
             } catch (Throwable e) {
-                DebugLog.d(TAG, "亮屏拉起：PendingIntent 启动失败，回退 " + e);
+                DebugLog.d(TAG, "亮屏拉起：豁免方式不可用，回退 startActivity " + e);
             }
         }
         try {
