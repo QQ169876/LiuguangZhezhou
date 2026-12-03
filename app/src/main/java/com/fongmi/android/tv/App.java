@@ -99,6 +99,11 @@ public class App extends Application implements Application.ActivityLifecycleCal
         // sync 内部先判 Util.isMobile()，TV 端直接返回；再判 LowSpec.chat()，低配模式关掉交流时不监听。
         // 后台启动前台服务若被系统限制（安卓 12+），sync 里已兜住异常，下次进设置页或开机广播会补上。
         com.fongmi.android.tv.chat.ChatLockService.sync(this);
+        // 锁屏媒体卡片（仅手机端、默认开）：与上面的全屏锁屏页是两条独立路子。
+        // 稍等一会再挂卡片，避开冷启动那一段 Room / 通知渠道初始化的争用；sync 内部还会再判
+        // Util.isMobile() / LowSpec.chat() / 通知权限，TV 端与未授权时零开销。
+        if (com.fongmi.android.tv.utils.Util.isMobile())
+            App.post(() -> com.fongmi.android.tv.chat.ChatMediaCard.get().sync(), 2000);
         registerActivityLifecycleCallbacks(this);
         SyncStatus.install(this); // 同步状态浮层要跟着页面走，先挂上生命周期
         Updater.prewarm(); // 版本检测提前：先悄悄探一次版本文件，等进首页要检查更新时直接出结果
@@ -111,6 +116,9 @@ public class App extends Application implements Application.ActivityLifecycleCal
         AliveBeat.start(); // 存活心跳：进程无声消失时，日志里最后一行就是死亡时刻
         if (LowSpec.sync()) { SyncManager.boot(); MoonSync.boot(); }
         if (LowSpec.chat()) com.fongmi.android.tv.chat.ChatManager.get().init(); // 交流模块：连接中继、清理过期附件
+        // 交流服务器启动测速：三个平替域名并发探 /health，按当前网络挑最快入口（只影响本机，不进同步）。
+        // 放这里是因为 ChatManager 已起完连接；测速在后台线程、结果延迟落地，不阻塞冷启动。
+        com.fongmi.android.tv.chat.ChatServerProbe.boot();
         ShortcutConfig.boot(); // 服务器上的快捷码配置：后台拉一次，取到就覆盖内置默认值（不用发版）
         BingeWords.boot();     // 刷剧题材提示词：启动先让本地缓存生效，再后台拉共享文档（拉不到用内置默认）
     }

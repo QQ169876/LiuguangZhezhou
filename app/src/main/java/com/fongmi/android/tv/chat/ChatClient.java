@@ -332,6 +332,12 @@ public class ChatClient {
         ChatEvent.disconnected();
         main.removeCallbacks(reconnect);
         long delay = Math.min(30000L, 1000L << Math.min(retry++, 5));
+        // 连续多次连不上才换入口（偶发断线先按退避重试，不来回跳）：三个平替域名 + 旧直连兜底。
+        // rotateServer() 落盘下标，随后 connect() 会重读 wsUrl() 并刷新 settingSig；连上后 onOpen 把 retry 归零。
+        if (retry >= 3) {
+            String next = ChatConfig.rotateServer();
+            DebugLog.d("Chat", "连续连不上，切换交流入口 " + next);
+        }
         DebugLog.d("Chat", "WS 将在 " + delay + "ms 后重连");
         main.postDelayed(reconnect, delay);
     }
@@ -518,10 +524,26 @@ public class ChatClient {
         // 用户人就在交流页里看着消息 = 已经查看过，不再往锁屏红点里累加；只有锁屏页 / 首页 /
         // 桌面 / 其它 APP 在前台时才记，否则进过交流页锁屏上还挂着永远清不掉的「N 条新消息」。
         Activity top = App.activity();
-        if (!(top instanceof ChatActivity)) ChatLockSignal.onNewMessage(channel);
+        if (!(top instanceof ChatActivity)) {
+            ChatLockSignal.onNewMessage(channel);
+            // 锁屏媒体卡片与全屏锁屏页共用这份信号，但两条路子各自刷新：卡片自动切到新消息频道。
+            ChatMediaCard.get().onNewMessage(channel);
+        } else {
+            // 人就看着交流页：卡片只更新文案，不自动切频道、不累红点。
+            ChatMediaCard.get().refreshCard();
+        }
         ChatEvent.message(m);
+        // 「光 / 滋」二选一的唯一判定：这条语音会不会自动播放。
+        //   会   → 只响开播前那声「滋」（建伍 FS1200 启麦音），notifyGlobal 不再叠「光」；
+        //   不会（总开关关 / 全屏观影例外挡下）或根本不是语音 → 照常响「光」。
+        // 在这里算一次，同时喂给「自动播放」与「全局提醒」两条链路：两处不再各自调
+        // inFullscreenPlayback()，避免 App.post 的异步窗口里全屏状态变化，判出「滋没响、光也没响」。
+        boolean full = inFullscreenPlayback();
+        final boolean willAutoPlayVoice = "voice".equals(m.kind) && ChatConfig.shouldAutoPlayVoice(full);
+        // 全屏静音也用同一份快照：App.post 到真正执行时页面可能已经切走，重新判定会让「光」忽响忽静
+        final boolean fullSnapshot = full;
         // 全局即时提醒：不依赖任何页面订阅 EventBus，像微信一样在任何界面都能看到
-        App.post(() -> notifyGlobal(m));
+        App.post(() -> notifyGlobal(m, willAutoPlayVoice, fullSnapshot));
         // 自动播放语音：一个「总闸 + 例外」的两级结构，判定统一收在 ChatConfig.shouldAutoPlayVoice()，
         // 不再在这里按场景二选一，避免两个开关在多个调用点各判各的。
         // 总开关 = 任何状态下都自动播放（交流页前台 / 后台、首页、播放页非全屏、APP 后台都算，
@@ -529,8 +551,7 @@ public class ChatClient {
         // 例外开关只在「总开关已开 + 当前确实全屏观影」时把自动播放挡掉，避免语音盖住影片声音。
         // 手动点开语音消息走 ChatActivity.playVoice → ChatVoicePlayer.play，永远不受这两个开关限制。
         if ("voice".equals(m.kind)) {
-            boolean full = inFullscreenPlayback();
-            if (ChatConfig.shouldAutoPlayVoice(full)) {
+            if (willAutoPlayVoice) {
                 DebugLog.d("Chat", "自动播放语音（" + (full ? "全屏观影但例外未生效" : "非全屏观影") + "）id=" + m.id);
                 // 正在手动连播时不打断这一串：别人的新语音接到队尾，自己设备发的按约定跳过
                 ChatVoicePlayer.get().playAuto(m, ChatAdapter.isMine(m, m.getPlain()));
@@ -577,7 +598,7 @@ public class ChatClient {
      * 这个全屏状态，但互不牵连 —— 关掉提示音不等于不自动播语音，打开语音自动播也不等于提示音会响。
      * 新消息在任何页面即时可见；交流页本身会实时追加列表，不再重复弹浮层打扰。
      */
-    private void notifyGlobal(ChatMessage m) {
+    private void notifyGlobal(ChatMessage m, boolean willAutoPlayVoice, boolean fullSnapshot) {
         try {
             Activity top = App.activity();
             // 交流页 / 交流设置页在前台一律静默。以前只认 App.activity()，页面切换窗口期它为 null，
@@ -591,9 +612,20 @@ public class ChatClient {
             ChatEvent.unread();
             String summary = summary(m);
             ChatOverlay.get().show((m.channel == null ? "" : m.channel + "：") + summary);
-            boolean muted = inFullscreenPlayback() && ChatConfig.muteFullscreen();
-            if (ChatConfig.msgTone() && !muted) Notify.playChatTone();
+            boolean muted = fullSnapshot && ChatConfig.muteFullscreen();
+            // 「光」与「滋」的分工（马先生 2026-12-03 定稿）：一条新消息只出一声，绝不叠。
+            //   语音 + 开了自动播放 → 只响「滋」（建伍 FS1200 启麦音），由 ChatVoicePlayer 在开播前
+            //                          调 Notify.playVoiceSep()，这里不响「光」；
+            //   语音 + 没开自动播放 → 照常响「光」（新消息提示音），不响「滋」；
+            //   文字 / 图片 / 分享 / 附件 → 照常响「光」，与自动播放开关无关。
+            // 「滋」同时也是连续语音之间的间隔声：连播切到下一条时由 ChatVoicePlayer 再响一次，
+            // 所以连播听感是「滋 → 语音 → 滋 → 语音」，始终一层、不重叠。
+            // willAutoPlayVoice 由 onRemote 与自动播放共用同一次判定传入，两处不再各判各的，
+            // 避免全屏状态在 App.post 的异步窗口里变化，造成「滋没响、光也没响」的漏提醒。
+            // 浮层、系统通知、首页未读角标不受影响，少响一声不会漏消息。
+            if (ChatConfig.msgTone() && !muted && !willAutoPlayVoice) Notify.playChatTone();
             else if (muted) DebugLog.d("Chat", "全屏播放中，新消息提示音已静音 id=" + m.id);
+            else if (willAutoPlayVoice) DebugLog.d("Chat", "语音自动播放：只响启麦音「滋」，不叠新消息「光」 id=" + m.id);
             if (ChatConfig.notifyOnPlay()) Notify.showChat("交流 · " + m.channel, summary);
         } catch (Throwable t) {
             DebugLog.d("Chat", "全局提醒异常 " + t);

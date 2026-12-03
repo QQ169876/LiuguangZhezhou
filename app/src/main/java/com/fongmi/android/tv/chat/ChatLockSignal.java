@@ -34,7 +34,7 @@ public final class ChatLockSignal {
      */
     public static void onNewMessage(String channel) {
         if (channel == null || channel.isEmpty()) return;
-        if (!Util.isMobile() || !ChatConfig.lockVoice()) return;
+        // 全屏锁屏页与锁屏媒体卡片两条路子共用这一份本机信号：任意一个开着都要记，\n        // 否则只开卡片（默认开）时红点永远是 0；两个都关才零开销。TV 端不记。\n        if (!Util.isMobile() || (!ChatConfig.lockVoice() && !ChatConfig.mediaCard())) return;
         synchronized (LOCK) {
             try {
                 JSONObject j = read();

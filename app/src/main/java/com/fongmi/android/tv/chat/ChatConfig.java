@@ -4,14 +4,18 @@ import com.github.catvod.utils.Prefers;
 
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * 交流功能配置。pepper 与房间号派生用；服务器地址可从设置页修改。
  * 所有键集中在此，避免散落。
  *
  * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」「输入框语音/文字模式」
- * 「锁屏语音键开关」「后台常驻服务开关」「开机自动启动开关」「锁屏显示消息开关」「锁屏新消息信号」以外的设置
+ * 「锁屏语音键开关」「后台常驻服务开关」「开机自动启动开关」「锁屏显示消息开关」「锁屏新消息信号」「锁屏媒体卡片开关」以外的设置
  * （服务器/已加入频道列表/浮层/消息通知/提示音开关/提示音音源选择/全屏播放静音/自动播放语音/全屏观影不自动播放语音/未读提醒开关）
  * 都存在 Prefers。局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat），
  * WebDAV 同步走全量 Prefers；两条路径都不带昵称 —— 昵称是每台设备自己的身份，同步过去会多台顶同一个名字、
@@ -28,6 +32,20 @@ public class ChatConfig {
     private static final String PEPPER = "liuguang-zhezhou-chat-2026";
 
     private static final String KEY_SERVER = "chat_server";
+    /**
+     * 交流服务器默认入口（马先生 2026-12-03）：由旧直连 IP 改为域名，域名走 https / wss。
+     * 三个主域是同一台服务器的不同入口，子域 jl. 与路径原样保留 —— 与 ShortcutConfig.DOMAINS
+     * 的「二级域名平替」同一套规则：用户填的值优先，不通依次换另外两个主域，最后兜旧直连。
+     */
+    public static final String DEFAULT_SERVER = "https://jl.169876.us.kg";
+    private static final String[] SERVER_DOMAINS = {"169876.us.kg", "12356.cool", "169876.xyz"};
+    /** 旧直连地址（马先生：之前完整的是 http://43.165.3.81:50007）：识别老数据迁移 + 域名全挂时的最后兜底 */
+    private static final String LEGACY_HOST = "43.165.3.81";
+    private static final String LEGACY_SERVER = "http://43.165.3.81:50007";
+    /** 一次性升级标记：把老用户存的旧 IP 迁到新域名；本机独有，不参与同步 */
+    private static final String KEY_SERVER_MIGRATED = "chat_server_v2";
+    /** 上次测速选中的最快入口下标：本机网络状况，落盘记住，重启不用重测；本机独有 ⑫ */
+    private static final String KEY_SERVER_INDEX = "chat_server_index";
     private static final String KEY_NICK = "chat_nick";
     private static final String KEY_CHANNEL = "chat_channel";
     private static final String KEY_CHANNELS = "chat_channels";
@@ -65,17 +83,32 @@ public class ChatConfig {
      *  供锁屏页做红点/数字与「优先自动切到新消息频道」。与首页角标 chat_unread、聊天库 read 字段完全隔离，
      *  由 ChatLockSignal 读写，绝不进同步包。 */
     private static final String KEY_LOCK_UNREAD = "chat_lock_unread";
+    /** 锁屏媒体控制卡片（仅手机端，默认开）：与「锁屏语音键」全屏页是两条独立路子，互不依赖。
+     *  本机独有，见 isLocalOnlyKey() ⑪ */
+    private static final String KEY_MEDIA_CARD = "chat_media_card";
 
     public static String pepper() {
         return PEPPER;
     }
 
     public static String server() {
-        return Prefers.getString(KEY_SERVER, "43.165.3.81:50007");
+        String v = Prefers.getString(KEY_SERVER, DEFAULT_SERVER).trim();
+        if (!Prefers.getBoolean(KEY_SERVER_MIGRATED, false)) {
+            Prefers.put(KEY_SERVER_MIGRATED, true); // 只迁一次；之后用户主动填什么就保留什么，不再被改回去
+            if (v.isEmpty() || isLegacyHost(stripScheme(v))) {
+                v = DEFAULT_SERVER;
+                Prefers.put(KEY_SERVER, v);
+            }
+        }
+        return v.isEmpty() ? DEFAULT_SERVER : v;
     }
 
+    /** 录入即规范化后落盘：绝不把用户贴进来的协议头 / 路径原样存下，避免下次再拼一层 */
     public static void server(String value) {
-        Prefers.put(KEY_SERVER, value == null ? "" : value.trim());
+        String fixed = normalizeServer(value);
+        Prefers.put(KEY_SERVER, fixed.isEmpty() ? DEFAULT_SERVER : fixed);
+        Prefers.put(KEY_SERVER_MIGRATED, true); // 用户主动设过，不再迁移
+        Prefers.put(KEY_SERVER_INDEX, 0);        // 地址变了，重新从主入口开始试
     }
 
     public static String nick() {
@@ -245,8 +278,10 @@ public class ChatConfig {
      * WebDAV 全量恢复、老版本对端都可能带来没有这个键或值不合法的情况，不能让提示音哑掉。
      * 属交流设置，参与同步。
      *
-     * 注意：这里只管「新消息提示音」。自动播放 / 连播语音之间那声对讲机「滴」是另一套，
-     * 由 ChatVoicePlayer 直接调 Notify.playVoiceSep()，与本开关、本音源选择都无关。
+ * 注意：这里只管「新消息提示音」。自动播放 / 连播语音之间那声「启麦音」（真实对讲机
+ * FS1200(建伍) 音效）是另一套，由 ChatVoicePlayer 直接调 Notify.playVoiceSep()，
+ * 与本开关、本音源选择都无关。会自动播放的语音消息在 ChatClient.notifyGlobal 里不响本提示音，
+ * 避免一条语音叠两声提示（马先生 2026-12-03：「先是咣了一声，接着又滴了一声」）。
      */
     public static String tone() {
         return TONE_MEOW.equals(Prefers.getString(KEY_TONE_KIND, TONE_GUANGGUANG)) ? TONE_MEOW : TONE_GUANGGUANG;
@@ -387,6 +422,22 @@ public class ChatConfig {
     }
 
     /**
+     * 「锁屏媒体控制卡片」：仅手机端、默认开。打开后在锁屏通知栏显示一张媒体样式卡片，
+     *  显示最后一条消息、上/下切频道、中间大键两段式录音（点一下开始、再点一下结束并后台发送）。
+     *  它与「锁屏界面显示语音键」那个全屏页是两条独立的路子：开关独立、入口独立、互不跳转，
+     *  只共享数据层（最后一条消息、待查看数、当前频道）。不依赖「自动播放语音消息」总开关，
+     *  也不要求常驻服务 / 开机自启 —— 只在录音与发送的那几秒临时拉起前台服务保活。
+     *  锁屏上会明文显示最后一条消息，属于每台设备各自的隐私与授权选择，本机独有（isLocalOnlyKey ⑪）。
+     */
+    public static boolean mediaCard() {
+        return Prefers.getBoolean(KEY_MEDIA_CARD, true);
+    }
+
+    public static void mediaCard(boolean value) {
+        Prefers.put(KEY_MEDIA_CARD, value);
+    }
+
+    /**
      * 本机独有的十类键，绝不参与任何跨设备同步（局域网推送 / WebDAV / 本地备份还原）：
      * ① chat_device 设备唯一 ID：每台设备各自生成，同步了会多台共用同一身份（消息归属串号）；
      * ② chat_nick 昵称：每台设备各自显示的名字，同步了会多台顶同一个名字、消息分不清谁发的；
@@ -406,6 +457,11 @@ public class ChatConfig {
      *    同步过去等于替别的设备擅自把聊天内容暴露到锁屏。
      * ⑩ chat_lock_unread 锁屏新消息信号：纯粹是本机锁屏页的红点/自动切频道状态，跨设备毫无意义，
      *    同步过去还会让另一台设备莫名自动切到别人的新消息频道。
+     * ⑪ chat_media_card 锁屏媒体卡片开关：只在手机端存在，决定本机要不要在锁屏上明文显示消息、
+     *    要不要按需申请麦克风 / 拉起临时前台服务；同步过去等于替别的设备擅自开一条锁屏入口。
+     * ⑫ chat_server_v2 / chat_server_index 服务器迁移标记与测速选中的入口下标：纯粹是本机网络状况
+     *    （移动 / 电信 / 联通到三个平替域名的快慢各不相同），同步过去等于把这台设备测出来的
+     *    「最快」硬套到另一台网络完全不同的设备上，反而更慢。服务器地址本身 chat_server 仍照常同步。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
@@ -413,7 +469,8 @@ public class ChatConfig {
                 || KEY_CHANNEL.equals(key) || KEY_INPUT_VOICE_MODE.equals(key)
                 || KEY_LOCK_VOICE.equals(key) || KEY_LOCK_FOREGROUND.equals(key)
                 || KEY_LOCK_BOOT.equals(key) || KEY_LOCK_SHOW_MESSAGE.equals(key)
-                || KEY_LOCK_UNREAD.equals(key);
+                || KEY_LOCK_UNREAD.equals(key) || KEY_MEDIA_CARD.equals(key)
+                || KEY_SERVER_MIGRATED.equals(key) || KEY_SERVER_INDEX.equals(key);
     }
 
     /**
@@ -429,8 +486,8 @@ public class ChatConfig {
     /**
      * 「交流设置」专项同步导出：服务器 / 频道列表 / 各开关，按当前生效值逐项写出
      * （没改过的项也带上默认值，这样推过去是完整对齐，而不是「只推存过的键」）。
-     * 昵称 / 设备 ID / 未读计数 / 输入框语音文字模式 / 锁屏语音键五项
-     * （开关、常驻服务、开机自启、锁屏显示消息、锁屏新消息信号）
+     * 昵称 / 设备 ID / 未读计数 / 输入框语音文字模式 / 锁屏语音键相关六项
+     * （开关、常驻服务、开机自启、锁屏显示消息、锁屏新消息信号、锁屏媒体卡片开关）
      * 都是本机独有，本方法按白名单构建，天生不会带出去，任何情况下都不进同步包。
      * KEY_CHANNEL 仍带出，但只作「新设备初始频道」：接收端已经选过频道时一律不采纳
      * （见 applySyncPrefers），保证已有设备永远保持自己最后所在频道。
@@ -474,6 +531,13 @@ public class ChatConfig {
                 if (isDeprecatedChatKey(key)) continue; // 旧版反向语义的键，一律不收
                 Object value = object.get(key);
                 if (!(value instanceof String || value instanceof Boolean || value instanceof Number)) continue;
+                if (KEY_SERVER.equals(key)) {
+                    // 同步 / 分享码带进来的服务器地址同样要归一化：老版可能带 http:// 前缀，
+                    // 也可能被贴成 https://https://…，直接 put 会把脏值带进本机再拼一层协议。
+                    String fixed = normalizeServer(value.toString());
+                    if (!fixed.isEmpty()) server(fixed);
+                    continue;
+                }
                 if (KEY_CHANNEL.equals(key)) {
                     if (!channel().isEmpty()) continue;
                     String name = value.toString().trim();
@@ -489,16 +553,132 @@ public class ChatConfig {
         }
     }
 
-    public static String wsUrl() {
-        String s = server();
-        if (s.startsWith("ws://") || s.startsWith("wss://")) return s;
-        return "ws://" + s + "/ws";
+    // ---------- 服务器地址：录入校验、协议归一化、同批主域平替、启动测速择优 ----------
+
+    /**
+     * 剥掉用户贴进来的协议头与路径，只留 host[:port]。
+     * 循环剥离是关键：用户可能粘了 https://https://jl.169876.us.kg 这种重复协议头，
+     * 只剥一次会剩下 https:// 被当成路径切断，得到脏值。
+     */
+    private static String stripScheme(String s) {
+        if (s == null) return "";
+        String v = s.trim();
+        boolean again = true;
+        while (again) {
+            again = false;
+            String low = v.toLowerCase(Locale.ROOT);
+            for (String p : new String[]{"https://", "http://", "wss://", "ws://"}) {
+                if (low.startsWith(p)) { v = v.substring(p.length()); again = true; break; }
+            }
+        }
+        int cut = v.indexOf('/');
+        if (cut >= 0) v = v.substring(0, cut);
+        return v.trim();
     }
 
+    /** 裸 IP[:端口]（老直连走明文 http/ws）；域名一律 https/wss */
+    private static boolean isIpHost(String host) {
+        String h = host.contains(":") ? host.substring(0, host.indexOf(':')) : host;
+        return h.matches("[0-9.]+");
+    }
+
+    private static boolean isLegacyHost(String host) {
+        return host != null && (host.equals(LEGACY_HOST) || host.startsWith(LEGACY_HOST + ":"));
+    }
+
+    /**
+     * 录入校验 + 归一化：返回可直接落盘 / 回填输入框的完整地址（带协议），非法返回 ""。
+     * 协议完全按用户填写自动处理：写了 https:// 或 wss:// → https；写了 http:// 或 ws:// → http；
+     * 什么都没写 → 域名默认 https、裸 IP 默认 http（兼容老直连）。
+     * 无论用户贴了几层协议、带了 /ws 还是 /health，结果都只有一层协议，绝不会出现 https://https://…
+     */
+    public static String normalizeServer(String raw) {
+        if (raw == null) return "";
+        String v = raw.trim();
+        if (v.isEmpty()) return "";
+        String host = stripScheme(v);
+        // 连字符放在字符类末尾是字面量，不必写 \-（Java 字符串里 \- 是非法转义，会直接编译不过）
+        if (host.isEmpty() || !host.matches("[0-9A-Za-z.:-]+")) return "";
+        String low = v.toLowerCase(Locale.ROOT);
+        boolean secure;
+        if (low.startsWith("https://") || low.startsWith("wss://")) secure = true;
+        else if (low.startsWith("http://") || low.startsWith("ws://")) secure = false;
+        else secure = !isIpHost(host);
+        return (secure ? "https://" : "http://") + host;
+    }
+
+    private static String domainOf(String host) {
+        if (host == null) return null;
+        String low = host.toLowerCase(Locale.ROOT);
+        for (String d : SERVER_DOMAINS) if (low.contains(d)) return d;
+        return null;
+    }
+
+    /** 是否属于同一批平替服务域名（供启动测速筛掉旧直连 IP，它只作连接兜底不参与择优） */
+    public static boolean isServiceDomain(String base) {
+        return domainOf(stripScheme(base)) != null;
+    }
+
+    /**
+     * 同一批主域的候选入口：用户填的原值优先，另外两个主域平替（保留 jl. 子域与协议），
+     * 最后兜旧直连。参考 ShortcutConfig.expand 的「原值优先 + 另外两个主域」口径。
+     * 用户自建服务器（不含这三个主域）就只有它自己一个候选，绝不把流量导到别处。
+     */
+    public static List<String> serverCandidates() {
+        String base = normalizeServer(server());
+        if (base.isEmpty()) base = DEFAULT_SERVER;
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        out.add(base);
+        String host = stripScheme(base);
+        String scheme = base.substring(0, base.indexOf("://") + 3);
+        String domain = domainOf(host);
+        if (domain != null) {
+            for (String alt : SERVER_DOMAINS) {
+                if (alt.equals(domain)) continue;
+                out.add(scheme + host.replace(domain, alt));
+            }
+        }
+        if (domain != null || isLegacyHost(host)) out.add(LEGACY_SERVER);
+        return new ArrayList<>(out);
+    }
+
+    /** 当前生效入口（测速择优选中的下标，落盘记住）；wsUrl 与 httpBase 共用，保证 WS 和附件走同一台 */
+    private static String activeBase() {
+        List<String> c = serverCandidates();
+        int i = Prefers.getInt(KEY_SERVER_INDEX, 0);
+        if (i < 0 || i >= c.size()) i = 0;
+        return c.get(i);
+    }
+
+    /** 启动测速挑中的最快入口，落盘；随后由 ChatServerProbe 触发一次 settings 检查以切过去 */
+    public static void useServer(int index) {
+        List<String> c = serverCandidates();
+        if (index < 0 || index >= c.size()) return;
+        Prefers.put(KEY_SERVER_INDEX, index);
+    }
+
+    public static int serverIndex() {
+        return Prefers.getInt(KEY_SERVER_INDEX, 0);
+    }
+
+    /** 连续连不上时切到下一个入口，返回切换后的地址便于打日志；自定义单地址时等于不动 */
+    public static String rotateServer() {
+        List<String> c = serverCandidates();
+        if (c.size() <= 1) return c.isEmpty() ? "" : c.get(0);
+        int next = (serverIndex() + 1) % c.size();
+        Prefers.put(KEY_SERVER_INDEX, next);
+        return c.get(next);
+    }
+
+    public static String wsUrl() {
+        String base = activeBase();
+        if (base.startsWith("https://")) return "wss://" + base.substring(8) + "/ws";
+        if (base.startsWith("http://")) return "ws://" + base.substring(7) + "/ws";
+        return "";
+    }
+
+    /** 附件上传 / 下载的基址：已是完整一层协议的地址，不会再拼出 https://https://… */
     public static String httpBase() {
-        String s = server();
-        if (s.startsWith("ws://")) return "http://" + s.substring(5);
-        if (s.startsWith("wss://")) return "https://" + s.substring(6);
-        return "http://" + s;
+        return activeBase();
     }
 }

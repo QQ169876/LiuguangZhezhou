@@ -188,13 +188,27 @@ public class ChatLockService extends Service {
         }
     }
 
-    /** 常驻通知：低重要性静默，点进交流设置，附带「关闭」动作，不用进设置页也能停 */
+    /**
+     * 常驻通知：低重要性静默，点进「交流模块主页面」，附带「关闭」动作，不用进设置页也能停。
+     *
+     * 2026-12-03 马先生反馈：点这条通知以前落到了交流设置页（ChatSettingActivity），
+     * 要看消息 / 说话还得再退一步，改成直接进 ChatActivity。
+     *
+     * 频道不写进 Intent 是有意的：常驻通知可能在较早前刷新过、显示的是当时的频道，
+     * 固化进 Intent 会把已经切到别的频道的用户强切回旧频道。ChatActivity 进页时
+     * restoreChannel() / onEnterForeground() 都实时读 ChatConfig.channel()，落在的正是
+     * 当前所选频道，也就是通知上「· 频道 xxx」那一个；复用已有页面时 onNewIntent 也会
+     * 走 onEnterForeground() 重新对齐，所以对得上。
+     */
     static android.app.Notification buildForeground(Context ctx) {
         String channel = ChatConfig.channel();
         int unread = ChatLockSignal.total();
-        Intent open = new Intent(ctx, ChatSettingActivity.class);
-        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent content = PendingIntent.getActivity(ctx, 3, open,
+        Intent open = new Intent(ctx, ChatActivity.class);
+        // 与首页图标 / 消息通知 / 锁屏媒体卡片进交流页同一套规则：复用已有页面、不叠栈、
+        // 不清掉返回栈（不用 CLEAR_TOP，播放页 / 首页不会被抹掉）。从服务发通知点进来必须带 NEW_TASK。
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        // 换 requestCode：目标从设置页改成交流页后，避免个别 ROM 缓存住旧的 PendingIntent
+        PendingIntent content = PendingIntent.getActivity(ctx, 4, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Intent stop = new Intent(ctx, ChatLockService.class).setAction(ACTION_STOP);
         PendingIntent stopPi = PendingIntent.getService(ctx, 2, stop,

@@ -18,17 +18,77 @@ import javax.crypto.spec.SecretKeySpec;
  * 房间号 = MD5(pepper + 频道名)，服务端只见哈希；
  * 密钥 = PBKDF2(频道名 + pepper, 15000, 256bit)，AES-GCM 加密消息体。
  * 注意：全部使用 API 23 可用的写法，不用 List.of/StandardCharsets 之外的新 API。
+ *
+ * 频道名规则分两层（马先生 2026-12-03 长度规划）：
+ *  ① 新建 / 输入时走 validNewChannel()，严格按长度规划：
+ *     数字 / 小写字母 6~16 个字符；中文 3~10 个汉字；混合按折算宽度判定，
+ *     见 channelRuleError()。
+ *  ② 已存在的频道名（本机已加入列表、WebDAV / 局域网同步恢复、服务端回传、
+ *     启动恢复最后频道）走 validChannel()，只校验字符集与防御性上限，
+ *     不再卡长度 —— 老版本没有长度上限，存量频道名里可能有超长或中英混合的，
+ *     若按新规则一刀切，升级后会直接丢频道、收不到消息。
+ *  房间号与密钥都由频道名派生，字符集必须始终与老版本一致（数字 / 小写字母 / 汉字），
+ *  否则同一频道名会算出不同 room，历史消息全部对不上，所以这里只动长度、不动字符集。
  */
 public class ChatCrypto {
 
-    private static final Pattern CHANNEL = Pattern.compile("^[0-9a-z\\u4e00-\\u9fa5]{6,}$");
+    /** 存量频道名：只认合法字符集 + 非空 + 防御性上限，长度不设业务上下限（见类注释 ②） */
+    private static final Pattern CHANNEL_LOOSE = Pattern.compile("^[0-9a-z\\u4e00-\\u9fa5]{1,128}$");
+    /** 字符集单独一份：长度判定前先排除空格 / 大写 / 标点 / emoji 等，与老版本完全一致 */
+    private static final Pattern CHANNEL_CHAR = Pattern.compile("^[0-9a-z\\u4e00-\\u9fa5]+$");
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int ITER = 15000;
     private static final int GCM_TAG_BITS = 128;
     private static final int IV_LEN = 12;
 
+    /** 宽松校验：给已有频道名 / 同步 / 恢复用，绝不因新长度规则把老频道判死 */
     public static boolean validChannel(String name) {
-        return name != null && CHANNEL.matcher(name).matches();
+        return name != null && CHANNEL_LOOSE.matcher(name).matches();
+    }
+
+    /** 输入框统一提示文案：三处「添加 / 切换频道」共用，避免各写一份越改越不一致 */
+    public static String channelHint() {
+        return "数字/小写字母 6~16 位，或中文 3~10 字";
+    }
+
+    /**
+     * 新建频道名校验：通过返回 null，不通过返回可直接 Toast 的具体原因。
+     * 规则（马先生 2026-12-03）：
+     *   纯数字 / 小写字母：6~16 个字符；
+     *   纯中文汉字：3~10 个汉字；
+     *   混合：1 个汉字按 2 个半角字符折算，折算总宽 6~20（正好覆盖上面两套边界），
+     *         且汉字不超过 10 个、字母数字不超过 16 个。
+     * 折算口径让「abc闲聊」「闲聊2026」这类常见混合名也能用，同时不会突破两套上限。
+     */
+    public static String channelRuleError(String name) {
+        if (name == null || name.isEmpty()) return "频道名不能为空";
+        if (!CHANNEL_CHAR.matcher(name).matches()) return "仅支持数字、小写字母和中文汉字";
+        int han = 0, ascii = 0;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c >= '\u4e00' && c <= '\u9fa5') han++;
+            else ascii++;
+        }
+        if (han == 0) {
+            if (ascii < 6) return "数字/英文频道名至少 6 个字符（当前 " + ascii + "）";
+            if (ascii > 16) return "数字/英文频道名最多 16 个字符（当前 " + ascii + "）";
+            return null;
+        }
+        if (ascii == 0) {
+            if (han < 3) return "中文频道名至少 3 个汉字（当前 " + han + "）";
+            if (han > 10) return "中文频道名最多 10 个汉字（当前 " + han + "）";
+            return null;
+        }
+        int weight = han * 2 + ascii;
+        if (han > 10) return "中文最多 10 个汉字（当前 " + han + "）";
+        if (ascii > 16) return "数字/英文最多 16 个字符（当前 " + ascii + "）";
+        if (weight < 6) return "频道名太短（" + han + " 汉字 + " + ascii + " 字符）";
+        if (weight > 20) return "频道名太长（" + han + " 汉字 + " + ascii + " 字符）";
+        return null;
+    }
+
+    public static boolean validNewChannel(String name) {
+        return channelRuleError(name) == null;
     }
 
     public static String room(String channel) {

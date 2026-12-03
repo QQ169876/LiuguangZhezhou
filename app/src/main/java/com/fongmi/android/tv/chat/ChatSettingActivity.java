@@ -72,6 +72,8 @@ public class ChatSettingActivity extends AppCompatActivity {
     private TextView lockModeHint;
     /** 副选项「在锁屏界面显示消息」：依赖上面的主开关，主开关关时置灰；仅手机端有 */
     private CheckBox lockMsgBox;
+    /** 锁屏媒体控制卡片：与全屏锁屏页是两条独立路子，开关独立、默认开；仅手机端有 */
+    private CheckBox mediaCardBox;
     /** 开关联动时 setChecked 会回调自己的 listener，用标志位防递归 */
     private boolean lockLinking;
     private boolean lockModeLinking;
@@ -114,6 +116,7 @@ public class ChatSettingActivity extends AppCompatActivity {
             setCheckedQuiet(lockMsgBox, ChatConfig.showLockMessage());
             setCheckedQuiet(lockFgBox, ChatConfig.lockForeground());
             setCheckedQuiet(lockBootBox, ChatConfig.lockBoot());
+            setCheckedQuiet(mediaCardBox, ChatConfig.mediaCard());
             lockLinking = false;
             lockModeLinking = false;
         }
@@ -152,7 +155,15 @@ public class ChatSettingActivity extends AppCompatActivity {
         root.addView(tip, tipLp);
 
         addSection(root, "服务器设置");
-        serverEdit = addField(root, "交流服务器", ChatConfig.server(), "如 43.165.3.81:50007");
+        serverEdit = addField(root, "交流服务器", ChatConfig.server(), "如 https://jl.169876.us.kg");
+        // 录入后直接校验并回填：用户贴了完整地址、带 /ws 路径、甚至粘了两层协议头，
+        // 失焦时统一归一化成一层协议的正确地址写回输入框，避免保存后再被拼成 https://https://…
+        serverEdit.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) return;
+            String fixed = ChatConfig.normalizeServer(serverEdit.getText().toString());
+            if (!fixed.isEmpty() && !fixed.equals(serverEdit.getText().toString())) serverEdit.setText(fixed);
+        });
+        addHint(root, "三个平替域名 jl.169876.us.kg / jl.12356.cool / jl.169876.xyz 是同一台服务器；APP 启动会在后台各测一次响应速度，自动用最快的那个，某个不通也会自动换。填域名或带 http://、https:// 的完整地址都行，协议会自动识别；设置页只按录入内容校验，不会替你改成别的域名。");
 
         addSection(root, "昵称设置");
         nickEdit = addField(root, "昵称", ChatConfig.nick(), "用于消息显示的昵称");
@@ -175,7 +186,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         pendingTone = ChatConfig.tone();
         tonePickBtn = addButton(root, toneLabel(), v -> chooseTone());
         addButton(root, "试听当前提示音", v -> com.fongmi.android.tv.utils.Notify.playChatTone(pendingTone));
-        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「一声光」（0.33 秒，原来两声「咣咣」已按您的要求改成一声），备选「奶声猫叫」（0.38 秒）。选中后可直接试听，保存后生效；此选择参与局域网 / WebDAV 同步。关掉上面的「新消息提示音」总开关则任何音都不响。自动播放语音时那声对讲机「滴」是另一套，见下面「自动播放语音设置」。");
+        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「一声光」（0.33 秒，原来两声「咣咣」已按您的要求改成一声），备选「奶声猫叫」（0.38 秒）。选中后可直接试听，保存后生效；此选择参与局域网 / WebDAV 同步。一条新消息只出一声：「光」给文字 / 图片消息，也给没开自动播放的语音消息；开了自动播放的语音消息改响下面那声「滋」（建伍启麦音），不再「光」完又「滋」。关掉上面的总开关后，「光」这路全都不响。");
         muteFullBox = addCheck(root, "全屏播放时新消息静音", ChatConfig.muteFullscreen());
         overlayBox = addCheck(root, "播放时显示交流浮层", ChatConfig.overlayOnPlay());
         addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。「全屏播放时新消息静音」只静提示音，不管通知横幅 / 浮层 / 未读角标，也不决定语音消息要不要自动播放（那由下面「自动播放语音消息」单独控制），两者互不影响。");
@@ -184,8 +195,8 @@ public class ChatSettingActivity extends AppCompatActivity {
         autoVoiceBox = addCheck(root, "自动播放语音消息（任何状态下）", ChatConfig.autoPlayVoice());
         noVoiceFullBox = addCheck(root, "全屏观影时不自动播放语音消息", ChatConfig.noAutoVoiceFullscreen());
         voiceHint = addHint(root, "");
-        addButton(root, "试听对讲机「滴」（自动播放语音的间隔音）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep());
-        addHint(root, "自动播放的语音消息会先响一声短促的对讲机「滴」，然后直接播语音；连续播放时这声「滴」就是两条语音之间的分隔，像对讲机换人说话。手动点开的语音不响。它与上面的「新消息提示音」互不影响，也不参与同步。");
+        addButton(root, "试听「滋」一声（自动播放语音前 / 连续语音之间）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep());
+        addHint(root, "自动播放的语音消息会先响一声短促的「启麦音」，然后直接播语音；连续播放时它就是两条语音之间的分隔，像对讲机换人说话。这声音取自真实对讲机「FS1200（建伍）」启麦音效（约 0.11 秒），不再是合成的纯音「滴」，在电视上也不刺耳。手动点开的语音不响。「光」与这一声「滋」二选一：语音消息开了自动播放就只出「滋」，没开自动播放（以及文字 / 图片消息）就只出「光」，一条消息绝不叠两声；连续语音之间也是这一声「滋」在分隔。此音不参与同步。");
         // 两级开关不是并列关系：总开关关时例外项无意义，置灰并明确说明，避免用户以为勾了就生效。
         // 另外「锁屏语音键」依赖这个总开关：关掉它就必须连带关闭锁屏键，否则功能会静默失效。
         autoVoiceBox.setOnCheckedChangeListener((button, checked) -> {
@@ -203,6 +214,12 @@ public class ChatSettingActivity extends AppCompatActivity {
 
         // 锁屏界面：仅手机端。TV 盒子没有亮屏/锁屏这套交互，整个小节都不显示。
         if (!tv) {
+            // 锁屏媒体卡片：与下面的全屏锁屏页是两条独立路子，不互相依赖、不互相跳转。
+            // 默认打开（马先生 2026-12-03）：装上新版点亮锁屏就能看到这张卡片。
+            addSection(root, "锁屏媒体卡片（仅手机端，默认开）");
+            mediaCardBox = addCheck(root, "在锁屏通知栏显示媒体控制卡片", ChatConfig.mediaCard());
+            addHint(root, "像音乐播放器那样，在锁屏上显示一张控制卡片：上方显示当前频道最后一条消息（语音带时长），中间那个默认的麦克风键「点一下开始录音、再点一下就停止并直接发送」，只要两下，不用再单独点一次「发送」；录音中点卡片可取消。上 / 下键切换频道，空闲时点卡片可播放最后一条语音。录音只在开始到发送完成这几秒临时保活，不常驻后台、不开机自启。锁屏上会明文显示消息内容，介意可关闭。它与下面的「锁屏界面显示语音键」是两个独立功能，各自开关、互不跳转；本开关只在本机生效，不参与同步，TV 端不可用。");
+
             addSection(root, "锁屏界面（仅手机端）");
             lockBox = addCheck(root, "锁屏界面显示语音键", ChatConfig.lockVoice());
             lockBox.setOnCheckedChangeListener((button, checked) -> onLockVoiceToggle(checked));
@@ -628,7 +645,16 @@ public class ChatSettingActivity extends AppCompatActivity {
         String n = nickEdit.getText().toString().trim();
         if (!n.isEmpty()) ChatConfig.nick(n);
         String s = serverEdit.getText().toString().trim();
-        if (!s.isEmpty()) ChatConfig.server(s);
+        // 保存时再校验一次并回填归一化后的正确地址：非法值不落盘（沿用原值），合法值写回输入框，
+        // 保证「输入框里显示的」与「后台实际连的」是同一个地址，不会再拼出重复协议头。
+        String fixed = ChatConfig.normalizeServer(s);
+        if (fixed.isEmpty()) {
+            serverEdit.setText(ChatConfig.server());
+            Toast.makeText(this, "服务器地址不合法，已恢复原值", Toast.LENGTH_SHORT).show();
+        } else {
+            if (!fixed.equals(s)) serverEdit.setText(fixed);
+            ChatConfig.server(fixed);
+        }
         ChatConfig.overlayOnPlay(overlayBox.isChecked());
         ChatConfig.notifyOnPlay(notifyBox.isChecked());
         ChatConfig.autoPlayVoice(autoVoiceBox.isChecked());
@@ -644,6 +670,11 @@ public class ChatSettingActivity extends AppCompatActivity {
             ChatConfig.showLockMessage(lockMsgBox.isChecked());
             ChatConfig.lockForeground(lockFgBox.isChecked());
             ChatConfig.lockBoot(lockBootBox.isChecked());
+        }
+        // 媒体卡片独立一路：落盘后立刻对齐卡片（关闭就撤通知并释放 MediaSession）
+        if (mediaCardBox != null) {
+            ChatConfig.mediaCard(mediaCardBox.isChecked());
+            ChatMediaCard.get().sync();
         }
         ChatClient.get().restart();
         ChatEvent.unread();
@@ -675,15 +706,16 @@ public class ChatSettingActivity extends AppCompatActivity {
 
     private void chooseChannel() {
         EditText edit = new EditText(this);
-        edit.setHint("频道名需 6 位以上，仅数字/小写字母/中文");
+        edit.setHint("切换 / 添加频道（" + ChatCrypto.channelHint() + "）");
         edit.setSingleLine(true);
         new AlertDialog.Builder(this)
                 .setTitle("切换 / 添加频道")
                 .setView(edit)
                 .setPositiveButton("确定", (d, w) -> {
                     String name = edit.getText().toString().trim();
-                    if (!ChatCrypto.validChannel(name)) {
-                        Toast.makeText(this, "频道名需 6 位以上，仅数字/小写字母/中文", Toast.LENGTH_SHORT).show();
+                    String err = ChatCrypto.channelRuleError(name);
+                    if (err != null) {
+                        Toast.makeText(this, err, Toast.LENGTH_SHORT).show();
                         return;
                     }
                     ChatConfig.channel(name);

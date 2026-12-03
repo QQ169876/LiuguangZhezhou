@@ -28,10 +28,11 @@ import java.util.concurrent.atomic.AtomicLong;
  *     「自动播放语音消息」总开关（任何状态都播）与「全屏观影时不自动播放语音消息」例外共同决定；
  *  ③ 微信式连播：点击一条「其他人发的」语音后，按列表顺序自动向下续播后面其他人发的语音。
  *     自己发的语音不播（跳过、不打断续播），文字 / 图片 / 附件跳过；再点当前这条即停止。
- *  ④ 对讲机「滴」：只有「自动播放」的语音才在开播前先响一声短促的滴（res/raw/chat_ptt.wav，
- *     模拟按下对讲机 PTT 的通话许可音），滴完直接播语音；连播时它就成了两条语音之间的分隔。
- *     手动点开的单条不响，连播第一条（手动点开）也不响；新消息提示音（一声「光」）是另一套，
- *     由 Notify.playChatTone() 控制，与此互不影响。
+ *  ④ 启麦间隔音：只有「自动播放」的语音才在开播前先响一声短促的启麦音（res/raw/chat_ptt.wav，
+ *     取自真实对讲机「FS1200(建伍)」启麦音效，不是合成的纯音「滴」），响完直接播语音；
+ *     连播时它就成了两条语音之间的分隔。手动点开的单条不响，连播第一条（手动点开）也不响。
+ *     新消息提示音（一声「光」）是另一套，由 Notify.playChatTone() 控制：会自动播放的语音
+ *     在 ChatClient.notifyGlobal 里不再响「光」，一条消息只出一声，不再「咣」完又「滴」。
  *
  * 语音附件是端到端密文：本地已缓存就直接用（本地缓存统一 7 天过期，到期由 ChatLimits.cleanExpired 删除，
  * 播放时不重复做时间判断）；本地没有才走 ChatClient.download 向服务端拉取。
@@ -73,12 +74,12 @@ public class ChatVoicePlayer {
     }
 
     /** 手动单条播放：点击自己发的语音、或用户主动点开走这里，一律清掉可能存在的连播队列。
-     *  手动播放不加对讲机「滴」，滴声只给自动播放（见 play(m, sep)）。 */
+     *  手动播放不加启麦间隔音，这一声只给自动播放（见 play(m, sep)）。 */
     public void play(ChatMessage m) {
         play(m, false);
     }
 
-    /** sep=true 表示这条是自动播放的：开播前先响一声「滴」，再直接播语音 */
+    /** sep=true 表示这条是自动播放的：开播前先响一声启麦音，再直接播语音 */
     private void play(ChatMessage m, boolean sep) {
         token.incrementAndGet();
         resetChain();
@@ -107,7 +108,7 @@ public class ChatVoicePlayer {
             }
         }
         // play() 内部会再次取 chain 锁，所以必须放在锁外调用，避免与其它播放入口互相等待
-        if (!chainingNow) play(m, true); // 自动播放：先「滴」一声，再直接播语音
+        if (!chainingNow) play(m, true); // 自动播放：先响一声启麦音，再直接播语音
     }
 
     /** 只停手动连播，不动「自动播放语音」的单条播放：切后台时全局自动播放仍按开关继续 */
@@ -178,8 +179,8 @@ public class ChatVoicePlayer {
     }
 
     /**
-     * sep=true：这条语音是自动播放的，开播前先响一声对讲机「滴」，滴完直接播语音。
-     * 连播切到下一条时由 onItemEnded 传 true，滴声正好落在两条语音中间当分隔；
+     * sep=true：这条语音是自动播放的，开播前先响一声启麦音（建伍 FS1200），响完直接播语音。
+     * 连播切到下一条时由 onItemEnded 传 true，这一声正好落在两条语音中间当分隔；
      * 手动点开的单条与连播第一条传 false，保持原来的干净点播体验。
      */
     private void playInternal(ChatMessage m, boolean sep) {
@@ -200,7 +201,7 @@ public class ChatVoicePlayer {
         }
         // 新的一条开始就停掉旧声音，不等下载完成（避免两条语音叠着播）
         main.post(this::release);
-        // 不在这里播「滴」：下载 / 解密可能失败或很慢，滴声要等到真正开播那一刻才响，
+        // 不在这里播启麦音：下载 / 解密可能失败或很慢，这一声要等到真正开播那一刻才响，
         // 见 loadAndPlay 里 start() 之前的判断。
         loadAndPlay(channel, fileId, myToken, sep);
     }
@@ -233,10 +234,10 @@ public class ChatVoicePlayer {
                     Toast.makeText(App.get(), "语音解码失败", Toast.LENGTH_SHORT).show();
                     onItemEnded(false);
                 } else if (sep) {
-                    // 只有真正要开播了才「滴」：下载 / 解码失败不会白响一声。
-                    // 滴声 0.11 秒，稍等它响完再交给 MediaPlayer，连播两条之间有清晰分隔，
-                    // 又不拖出明显空档 —— 滴一下就直接拨语音。stop() 会自增 token 作废这个回调。
-                    // 滴声音频缩短后等待同步调短，否则滴完了还空等一段，听感反而拖沓。
+                    // 只有真正要开播了才响启麦音：下载 / 解码失败不会白响一声。
+                    // 启麦音 0.113 秒（有效音约 0.09 秒），稍等它响完再交给 MediaPlayer，
+                    // 连播两条之间有清晰分隔，又不拖出明显空档 —— 响一下就直接拨语音。
+                    // stop() 会自增 token 作废这个回调；等待与音频时长对齐，不空等、不重叠。
                     com.fongmi.android.tv.utils.Notify.playVoiceSep();
                     main.postDelayed(() -> {
                         if (myToken == token.get()) start(path, myToken);
@@ -316,7 +317,7 @@ public class ChatVoicePlayer {
                 finishChain();
                 return;
             }
-            playInternal(chain.get(chainIndex), true); // 连播续播的下一条：先「滴」再播，形成两条之间的间隔
+            playInternal(chain.get(chainIndex), true); // 连播续播的下一条：先响启麦音再播，形成两条之间的间隔
         }
     }
 

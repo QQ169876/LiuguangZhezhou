@@ -1,17 +1,22 @@
 package com.fongmi.android.tv.chat;
 
+import android.app.ActivityOptions;
 import android.app.KeyguardManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Build;
+import android.os.Bundle;
 import android.text.TextUtils;
 
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 
+import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.setting.LowSpec;
 import com.fongmi.android.tv.utils.DebugLog;
@@ -26,11 +31,24 @@ import com.fongmi.android.tv.utils.Util;
  *    进程活着就有效、被系统回收即失效，不启 Service、不弹常驻通知、不占开机启动。
  *
  * ACTION_SCREEN_ON / SCREEN_OFF / USER_PRESENT 是只保护广播，清单里静态注册收不到，
- * 只能由活着的组件动态注册 —— 这正是「要不要常驻」的区别所在：常驻服务让这个组件一直活着，
- * 进程内模式则只在 APP 自己还在时活着。
+ * 只能由活着的组件动态注册 —— 这正是「要不要常驻」的区别所在。
  *
- * 全屏 Intent 通知是两种模式共用的拉起方式：安卓 10 起限制后台启动 Activity，
- * setFullScreenIntent 是系统留给「锁屏上必须立刻出现」场景的合法豁免路径。
+ * 为什么 5.6.211 上「有些时候锁屏页拉不起来」（2026-12-03 马先生反馈，日志实测 70 次亮屏只有
+ * 13 次弹出页面，且一条「被系统拦截」日志都没有）：
+ *  1) ACTION_SCREEN_ON 到达时屏幕已经点亮，系统会把 fullScreenIntent 降级成横幅，不自动启动 Activity；
+ *  2) 从后台广播里直接 startActivity 会被安卓 10+ 的后台启动 Activity 限制「静默拒绝」——
+ *     不抛异常，所以 catch 里的诊断永远不打印，日志上就只看到「亮屏拉起」却没有 onCreate；
+ *  3) ChatLockActivity.isShowing() 以前只看「实例还在不在」，熄屏 onStop 后仍返回 true，
+ *     于是 wake() 误以为页面还盖在锁屏上，连 startActivity 都跳过了；
+ *  4) 安卓 14 起 USE_FULL_SCREEN_INTENT 默认不授予非通话类应用，小米还有「后台弹出界面」开关。
+ *
+ * 修复（5.6.212）：
+ *  · 拉起不再依赖 fullScreenIntent 自动弹：用带「允许后台启动 Activity」豁免的 PendingIntent
+ *    直接启动（安卓 14+ 官方豁免路径，反射调用以兼容各 SDK），低版本保留 startActivity 兜底；
+ *  · isShowing() 改成「真的处于 resumed」语义，熄屏后不会误判；
+ *  · 每次亮屏先 cancel 再 notify 同一个通知 id，让系统重新评估 fullScreenIntent；
+ *  · 650ms 后校验页面是否真的起来，没起来再兜底一次，并把权限 / 渠道状态写进日志，
+ *    下次看日志就能一眼分清是权限没给、渠道被降级，还是 ROM 拦了后台弹窗。
  */
 public final class ChatLockWake {
 
@@ -70,10 +88,10 @@ public final class ChatLockWake {
     /** 点亮屏幕且仍处于锁屏 → 把锁屏语音页拉到锁屏之上 */
     public static void wake(Context ctx) {
         if (ctx == null || !Util.isMobile()) return;
-        // onReceive 传进来的可能是 ReceiverRestrictedContext，发通知 / 拉 Activity 统一用 Application，
-        // 避免 registerReceiver / startActivity 在受限 Context 上被拒。
-        Context app = ctx.getApplicationContext();
-        if (app == null) app = ctx;
+        // onReceive 传进来的可能是 ReceiverRestrictedContext，发通知 / 拉 Activity 统一用 Application
+        // app 只在这里定一次：后面要被校验用的 lambda 捕获，必须是「实际上的 final」变量
+        Context base = ctx.getApplicationContext();
+        final Context app = base == null ? ctx : base;
         if (!ChatConfig.lockVoice() || !ChatConfig.autoPlayVoice() || !LowSpec.chat()) return;
         KeyguardManager km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
         if (km == null || !km.isKeyguardLocked()) return; // 已解锁就不打扰
@@ -89,14 +107,112 @@ public final class ChatLockWake {
 
         String channel = ChatConfig.channel();
         int unread = ChatLockSignal.total();
+        boolean foreground = ChatLockActivity.isShowing();
         DebugLog.d(TAG, "亮屏拉起锁屏语音页 频道=" + (TextUtils.isEmpty(channel) ? "未选择" : channel)
-                + " 待查看=" + unread + " 常驻=" + ChatLockService.isRunning());
+                + " 待查看=" + unread + " 常驻=" + ChatLockService.isRunning()
+                + " 页面前台=" + foreground
+                + " 全屏通知=" + fullScreenState(app)
+                + " 亮屏渠道=" + wakeChannelState(app));
+
+        // 页面本来就盖在锁屏上：不用重复启动，把亮屏通知收掉，别在通知栏留残影
+        if (foreground) {
+            cancel(app);
+            return;
+        }
 
         Intent open = new Intent(app, ChatLockActivity.class);
-        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NO_USER_ACTION);
-        PendingIntent pi = PendingIntent.getActivity(app, 1, open,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        NotificationCompat.Builder b = new NotificationCompat.Builder(app, Notify.CHAT_LOCK_WAKE)
+        // REORDER_TO_FRONT：熄屏后页面只是 onStop、实例还在，把它直接提回栈顶复用，
+        // 不重建、不走 onCreate，onResume 里会自己刷新频道与消息。
+        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_USER_ACTION);
+        PendingIntent pi = pendingIntent(app, open);
+
+        NotificationManagerCompat nm = NotificationManagerCompat.from(app);
+        try {
+            // 关键：同一个 id 直接 notify 属于「更新已有通知」，系统不会重新评估 fullScreenIntent。
+            // 先撤再发，才能让它作为一条新通知被系统按「锁屏场景」处理。
+            nm.cancel(Notify.CHAT_LOCK_WAKE_ID);
+            nm.notify(Notify.CHAT_LOCK_WAKE_ID, buildWake(app, pi, channel, unread));
+        } catch (Throwable e) {
+            // 安卓 13+ 没给 POST_NOTIFICATIONS 时会抛 SecurityException：
+            // 交流设置里已引导授权；这里不能因为一条通知把整个服务带崩
+            DebugLog.d(TAG, "亮屏通知发送失败 " + e);
+        }
+
+        // 不依赖全屏 Intent 自动弹，主动把页面拉起来（安卓 14+ 走合法豁免路径）
+        launch(app, open, pi);
+
+        // 后台启动限制多为「静默拒绝」，不抛异常，所以稍后验一次是否真的起来了
+        App.post(() -> verifyWake(app, open, pi, channel, unread), 800);
+    }
+
+    /**
+     * 带「允许后台启动 Activity」豁免的 PendingIntent。
+     * 安卓 14（API 34）起系统允许 PendingIntent 显式声明豁免后台启动限制，
+     * 这是给来电 / 闹钟 / 锁屏页这类场景的官方通道，不会像 startActivity 那样被静默拒绝。
+     * 用反射取常量与方法，避免个别 SDK 版本符号差异导致编译失败；取不到就退回普通 PendingIntent。
+     */
+    private static PendingIntent pendingIntent(Context app, Intent open) {
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+        Bundle options = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                ActivityOptions o = ActivityOptions.makeBasic();
+                Class<?> c = ActivityOptions.class;
+                int allowed = c.getField("MODE_BACKGROUND_ACTIVITY_START_ALLOWED").getInt(null);
+                c.getMethod("setPendingIntentBackgroundActivityStartMode", int.class).invoke(o, allowed);
+                options = o.toBundle();
+            } catch (Throwable e) {
+                DebugLog.d(TAG, "后台启动豁免不可用，退回普通拉起 " + e);
+            }
+        }
+        return options == null
+                ? PendingIntent.getActivity(app, 1, open, flags)
+                : PendingIntent.getActivity(app, 1, open, flags, options);
+    }
+
+    private static void launch(Context app, Intent open, PendingIntent pi) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                pi.send(); // 带豁免，系统不会因为「应用在后台」而静默丢弃
+                DebugLog.d(TAG, "亮屏拉起：PendingIntent 豁免方式");
+                return;
+            } catch (Throwable e) {
+                DebugLog.d(TAG, "亮屏拉起：PendingIntent 启动失败，回退 " + e);
+            }
+        }
+        try {
+            app.startActivity(open);
+            DebugLog.d(TAG, "亮屏拉起：直接 startActivity");
+        } catch (Throwable e) {
+            // 注意：多数后台启动拦截是静默的，这里不一定会打印；真正结果看 verifyWake。
+            DebugLog.d(TAG, "亮屏直接拉起被系统拦截 " + e);
+        }
+    }
+
+    /** 亮屏后校验：页面没起来就再兜底一次，并把环境信息写进日志，方便下次定位 */
+    private static void verifyWake(Context app, Intent open, PendingIntent pi, String channel, int unread) {
+        if (!ChatConfig.lockVoice() || !ChatConfig.autoPlayVoice() || !LowSpec.chat()) return;
+        if (ChatLockActivity.isShowing()) {
+            DebugLog.d(TAG, "亮屏拉起校验通过：锁屏页已在前台");
+            return;
+        }
+        KeyguardManager km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+        if (km == null || !km.isKeyguardLocked()) return; // 用户已解锁，不该再弹
+        DebugLog.d(TAG, "亮屏拉起未生效，执行兜底重试 全屏通知=" + fullScreenState(app)
+                + " 亮屏渠道=" + wakeChannelState(app));
+        try {
+            NotificationManagerCompat nm = NotificationManagerCompat.from(app);
+            nm.cancel(Notify.CHAT_LOCK_WAKE_ID);
+            nm.notify(Notify.CHAT_LOCK_WAKE_ID, buildWake(app, pi, channel, unread));
+        } catch (Throwable e) {
+            DebugLog.d(TAG, "亮屏兜底通知发送失败 " + e);
+        }
+        launch(app, open, pi);
+    }
+
+    private static android.app.Notification buildWake(Context app, PendingIntent pi, String channel, int unread) {
+        return new NotificationCompat.Builder(app, Notify.CHAT_LOCK_WAKE)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("锁屏语音")
                 .setContentText((TextUtils.isEmpty(channel) ? "按住说话 · 请先选择频道" : "按住说话 · 频道 " + channel)
@@ -108,25 +224,32 @@ public final class ChatLockWake {
                 .setAutoCancel(true)
                 .setSound(null)
                 .setVibrate(null)
-                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build();
+    }
+
+    /** 安卓 14 起 USE_FULL_SCREEN_INTENT 由用户在「特殊应用权限」里授予，不是声明了就自动给 */
+    private static String fullScreenState(Context app) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return "无需(<=33)";
         try {
-            NotificationManagerCompat.from(app).notify(Notify.CHAT_LOCK_WAKE_ID, b.build());
+            NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+            return nm == null ? "未知" : (nm.canUseFullScreenIntent() ? "已允许" : "未允许");
         } catch (Throwable e) {
-            // 安卓 13+ 没给 POST_NOTIFICATIONS 时会抛 SecurityException：
-            // 交流设置里已引导授权；这里不能因为一条通知把整个服务带崩
-            DebugLog.d(TAG, "亮屏通知发送失败 " + e);
+            return "未知";
         }
-        // 部分国产 ROM 上全屏 Intent 会被降级成横幅，再尝试直接拉起一次作为补充；
-        // 被后台启动限制拦下也无妨，通知的 contentIntent 仍是兜底入口。
-        if (!ChatLockActivity.isShowing()) {
-            try {
-                app.startActivity(open);
-            } catch (Throwable e) {
-                // 安卓 10+ 后台启动 Activity 被拦、部分 ROM 不给「后台弹出界面」时会走到这里。
-                // 以前直接吞掉，日志里只看到「亮屏拉起」却没有 ChatLockActivity onCreate，无法区分
-                // 是系统拦了还是用户立刻解锁；留一条诊断，下次看日志就能定位。
-                DebugLog.d(TAG, "亮屏直接拉起被系统拦截 " + e);
-            }
+    }
+
+    /** 渠道被用户手动降级 / 关闭时，fullScreenIntent 也会被系统忽略，写进日志方便区分 */
+    private static String wakeChannelState(Context app) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return "无渠道";
+        try {
+            NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return "未知";
+            NotificationChannel c = nm.getNotificationChannel(Notify.CHAT_LOCK_WAKE);
+            if (c == null) return "未创建";
+            return "importance=" + c.getImportance();
+        } catch (Throwable e) {
+            return "未知";
         }
     }
 

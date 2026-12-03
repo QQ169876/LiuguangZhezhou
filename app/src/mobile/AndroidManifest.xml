@@ -18,6 +18,9 @@
          才由 ChatLockBootReceiver.setEnabled 启用。BOOT_COMPLETED 是允许启动前台服务的豁免场景 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 锁屏媒体卡片：安卓 14+ 后台点通知开录音必须有一个 microphone 类型的前台服务。
+         该服务只在「开始录音 → 发送完成」这几秒存活，不常驻、不开机自启。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <supports-screens
         android:anyDensity="true"
@@ -213,6 +216,20 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- 锁屏媒体卡片（仅手机端）：与上面的全屏锁屏页是两条独立路子，互不跳转。
+             卡片按钮 / 点击 / 被划掉都走这个接收器，显式 Intent 投递，不对外暴露。 -->
+        <receiver
+            android:name="com.fongmi.android.tv.chat.ChatMediaCardReceiver"
+            android:exported="false" />
+
+        <!-- 两段式录音的临时前台服务：只在录音与发送期间存在，发完 stopSelf。
+             安卓 14+ 必须声明 microphone 类型 + FOREGROUND_SERVICE_MICROPHONE 权限，
+             否则从通知点击后台启动麦克风会被系统拒绝。TV 端清单完全没有这些组件。 -->
+        <service
+            android:name="com.fongmi.android.tv.chat.ChatMediaCardService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
     </application>
 </manifest>

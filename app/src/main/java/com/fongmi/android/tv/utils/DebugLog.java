@@ -93,7 +93,23 @@ public final class DebugLog {
         else close();
     }
 
-    public static synchronized void d(String tag, String msg) {
+    public static void d(String tag, String msg) {
+        // 运行报错自动采集（马先生 2026-12-04）：与调试开关完全无关，默认就生效。
+        // 现有所有 DebugLog.d 调用点一行都不用改，命中错误特征的会另写一份带设备指纹的
+        // err_*.txt 并自动上报；正常流程日志在这里直接返回，不走 IO。
+        // 必须放在 isEnabled() 之前 —— 普通设备用户默认不开调试模式，报错也要收得上来。
+        ErrorReport.record(tag, msg);
+        trace(tag, msg);
+    }
+
+    /** 显式报错：调用点明确知道这是错误时用，绕开关键词识别，但仍受「排除远程 jar」约束。 */
+    public static void e(String tag, String msg) {
+        ErrorReport.report(tag, msg);
+        trace(tag, msg); // 调试模式开着时照样进流水账；只写一份，不重复采集
+    }
+
+    /** 只写调试流水账（受开关控制），不再触发错误采集，避免 d/e 互相调用重复记一份 */
+    private static synchronized void trace(String tag, String msg) {
         if (!isEnabled()) return;
         try {
             PrintWriter out = writer();

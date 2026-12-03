@@ -81,6 +81,14 @@ public class ChatLockActivity extends AppCompatActivity {
     private static final String TAG = "ChatLock";
     private static final int REQ_RECORD = 2101;
     private static volatile ChatLockActivity showing;
+    /**
+     * 页面是否真的「显示在锁屏之上、处于前台」。
+     * 5.6.211 的 isShowing() 只看 showing != null && !isFinishing && !isDestroyed，
+     * 熄屏 onStop 后实例还在（没被销毁），于是误判成「页面还在最前面」，
+     * ChatLockWake.wake() 就跳过拉起、只发一条通知 —— 这正是「有些时候锁屏页不显示」的根因。
+     * 只有 onResume 之后才算前台；onPause / onStop 一律置 false。
+     */
+    private volatile boolean resumed;
 
     private final ChatRecorder recorder = new ChatRecorder();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -107,10 +115,14 @@ public class ChatLockActivity extends AppCompatActivity {
     private boolean unlockRegistered;
     private boolean eventRegistered;
 
-    /** 供服务判断锁屏页是否已经在最前面，避免每次亮屏重复拉起 */
+    /**
+     * 供亮屏逻辑判断锁屏页是否真的在前台。
+     * 必须带 resumed：熄屏后页面只是 onStop、实例还在，此时不能算「已显示」，
+     * 否则会跳过拉起（5.6.211 日志里 70 次亮屏有 57 次页面没出来，就是这个判断害的）。
+     */
     public static boolean isShowing() {
         ChatLockActivity a = showing;
-        return a != null && !a.isFinishing() && !a.isDestroyed();
+        return a != null && a.resumed && !a.isFinishing() && !a.isDestroyed();
     }
 
     /** 解锁后由服务调用：锁屏页不能继续盖在桌面上 */
@@ -395,15 +407,16 @@ public class ChatLockActivity extends AppCompatActivity {
 
     private void inputChannel() {
         EditText edit = new EditText(this);
-        edit.setHint("频道名需 6 位以上，仅数字/小写字母/中文");
+        edit.setHint("输入新频道（" + ChatCrypto.channelHint() + "）");
         edit.setSingleLine(true);
         new AlertDialog.Builder(this)
                 .setTitle("输入新频道")
                 .setView(edit)
                 .setPositiveButton("确定", (d, w) -> {
                     String name = edit.getText().toString().trim();
-                    if (!ChatCrypto.validChannel(name)) {
-                        Toast.makeText(this, "频道名需 6 位以上，仅数字/小写字母/中文", Toast.LENGTH_SHORT).show();
+                    String err = ChatCrypto.channelRuleError(name);
+                    if (err != null) {
+                        Toast.makeText(this, err, Toast.LENGTH_SHORT).show();
                         return;
                     }
                     applyChannel(name, true);
@@ -721,6 +734,10 @@ public class ChatLockActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true; // 只有真正回到前台才算「锁屏页已显示」，见字段说明
+        // 亮屏时用 REORDER_TO_FRONT 复用已有实例，不会走 onCreate；这里重设一次窗口标志，
+        // 防止部分 ROM 熄屏后把 SHOW_WHEN_LOCKED / TURN_SCREEN_ON 重置掉，页面显示不出来。
+        setupLockWindow();
         // 设置页可能刚改过「在锁屏界面显示消息」，或 APP 从后台回到锁屏页：按最新配置重建 / 刷新
         boolean nowShow = ChatConfig.showLockMessage();
         if (nowShow != showMessage) {
@@ -734,7 +751,14 @@ public class ChatLockActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onPause() {
+        resumed = false; // 一旦失去前台就不再算「已显示」，下次亮屏必须重新拉起
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
+        resumed = false;
         // 按住说话中途按 Home / 来电 / 熄屏：一律终止录音不发送，别在后台自动发出用户没确认的语音
         if (recorder.isRecording()) {
             recorder.cancel();
@@ -767,6 +791,7 @@ public class ChatLockActivity extends AppCompatActivity {
             } catch (Throwable ignored) {
             }
         }
+        resumed = false;
         if (showing == this) showing = null;
         super.onDestroy();
     }

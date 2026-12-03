@@ -485,7 +485,16 @@ public class ChatActivity extends AppCompatActivity {
         switchBtn.setContentDescription(voiceMode ? "切换到键盘" : "切换到语音");
     }
 
-    /** TV 遥控器：焦点高亮 + 明确的上下左右焦点链，进入页面默认聚焦消息列表（TV 无语音按钮） */
+    /**
+     * TV 遥控器：焦点高亮 + 明确的上下左右焦点链，进入页面默认聚焦消息列表（TV 无语音按钮）。
+     *
+     * 横向做成一圈闭环（马先生 2026-12-04，测试用户反馈「在输入框得一下拨到最顶上才碰得到设置 / 频道」）：
+     *   频道 → 更多 → 管理 → 设置 → 输入框 → 发送 → 附件 →（回到）频道
+     * 往右一直按，底栏走到头（附件）直接绕回顶栏最上、顶栏走到头（设置）直接绕回底栏输入框，
+     * 不必再穿过中间的消息列表一层层按上；往左也对称闭环，在输入框按一下左就直接到「设置」，
+     * 比向右绕一圈还快。上下链（设置 ↓ 列表 ↓ 输入框、输入框/发送/附件 ↑ 列表）原样保留，
+     * 翻消息仍走原来的路径。手机端不走这个方法，触摸操作完全不受影响。
+     */
     private void setupTvFocus(TextView channel, ImageButton more, ImageButton manage, ImageButton setting, RecyclerView recycler, EditText edit, Button attach, Button send) {
         View[] items = {channel, more, manage, setting, edit, attach, send};
         for (View v : items) {
@@ -494,19 +503,23 @@ public class ChatActivity extends AppCompatActivity {
             v.setBackgroundResource(R.drawable.selector_chat_focus);
             if (v instanceof TextView && v != edit) ((TextView) v).setTextSize(18);
         }
-        // 顶栏横向
+        // 顶栏横向：频道 → 更多 → 管理 → 设置
         channel.setNextFocusRightId(more.getId());
+        channel.setNextFocusLeftId(attach.getId());   // 顶栏最左再往左：绕回底栏最右，闭环
         more.setNextFocusLeftId(channel.getId());
         more.setNextFocusRightId(manage.getId());
         manage.setNextFocusLeftId(more.getId());
         manage.setNextFocusRightId(setting.getId());
         setting.setNextFocusLeftId(manage.getId());
+        setting.setNextFocusRightId(edit.getId());    // 顶栏最右再往右：绕回底栏输入框，闭环
         setting.setNextFocusDownId(recycler.getId());
         // 底栏横向（TV 无语音：输入框 → 发送 → 附件，输入完右一下即发送）
+        edit.setNextFocusLeftId(setting.getId());     // 底栏最左再往左：一下就到顶栏「设置」
         edit.setNextFocusRightId(send.getId());
         send.setNextFocusLeftId(edit.getId());
         send.setNextFocusRightId(attach.getId());
         attach.setNextFocusLeftId(send.getId());
+        attach.setNextFocusRightId(channel.getId());  // 底栏最右再往右：绕回顶栏「频道」，闭环
         // 消息列表与上下栏互通
         recycler.setFocusable(true);
         recycler.setNextFocusUpId(setting.getId());
@@ -562,14 +575,15 @@ public class ChatActivity extends AppCompatActivity {
     /** 加入新频道（仅从「管理 → 添加频道」进入，避免点频道号就弹新建） */
     private void chooseChannel() {
         android.widget.EditText edit = new android.widget.EditText(this);
-        edit.setHint("输入频道名（6位以上，数字/小写字母/中文）");
+        edit.setHint("输入频道名（" + ChatCrypto.channelHint() + "）");
         new AlertDialog.Builder(this)
                 .setTitle("加入频道")
                 .setView(edit)
                 .setPositiveButton("加入", (d, w) -> {
                     String name = edit.getText().toString().trim();
-                    if (!ChatCrypto.validChannel(name)) {
-                        Toast.makeText(this, "频道名需 6 位以上，仅数字/小写字母/中文", Toast.LENGTH_SHORT).show();
+                    String err = ChatCrypto.channelRuleError(name);
+                    if (err != null) {
+                        Toast.makeText(this, err, Toast.LENGTH_SHORT).show();
                         return;
                     }
                     joinChannel(name);

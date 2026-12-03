@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 锁屏媒体卡片中间大键：48dp 实心圆 + 白色麦克风。
+     系统会把三个 Action 图标渲染成同样大小，中间这个用占满画布的实心圆、
+     两侧用 24dp 细箭头，视觉上中间明显更大更醒目（对应播放器那个大播放键）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#FF2B6BEF"
+        android:pathData="M24,2 C36.15,2 46,11.85 46,24 C46,36.15 36.15,46 24,46 C11.85,46 2,36.15 2,24 C2,11.85 11.85,2 24,2 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M24,30c3.32,0 5.98,-2.68 5.98,-6L30,12c0,-3.32 -2.68,-6 -6,-6s-6,2.68 -6,6v12c0,3.32 2.68,6 6,6z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M34.6,24c0,6 -5.08,10.2 -10.6,10.2S13.4,30 13.4,24H10c0,6.82 5.44,12.46 12,13.44V44h4v-6.56c6.56,-0.96 12,-6.64 12,-13.44H34.6z" />
+</vector>

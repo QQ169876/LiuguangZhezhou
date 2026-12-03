@@ -43,6 +43,9 @@ public class Notify {
     public static final String CHAT_LOCK_WAKE = "chat_lock_wake";
     public static final int CHAT_LOCK_FG_ID = 9529;
     public static final int CHAT_LOCK_WAKE_ID = 9530;
+    /** 锁屏媒体控制卡片（仅手机端）：普通通知渠道，静音不震动，由 ChatMediaCard 就地刷新 */
+    public static final String CHAT_MEDIA_CARD = "chat_media_card";
+    public static final int CHAT_MEDIA_CARD_ID = 9531;
     private AlertDialog mDialog;
     private Toast mToast;
     /** 每种文案各自的「上次弹出时刻」：同一条错误被多个同步任务接连回调时，别刷屏。
@@ -84,12 +87,20 @@ public class Notify {
                 wake.enableVibration(false);
                 wake.setDescription("锁屏状态下点亮屏幕时显示语音按键");
                 nm.createNotificationChannel(wake);
+                // 媒体卡片是普通通知（不是全屏 Intent）：DEFAULT 就能在锁屏显示，但静音、不震动、不横幅打扰。
+                NotificationChannel card = new NotificationChannel(CHAT_MEDIA_CARD, "锁屏媒体卡片", NotificationManager.IMPORTANCE_DEFAULT);
+                card.setSound(null, null);
+                card.enableVibration(false);
+                card.setDescription("锁屏上显示最后一条消息、切换频道与两段式录音；可在交流设置里关闭");
+                card.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(card);
             }
         } else {
             notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("交流消息").build());
             if (Util.isMobile()) {
                 notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT_LOCK_FG, NotificationManagerCompat.IMPORTANCE_LOW).setName("锁屏语音键（后台）").build());
                 notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT_LOCK_WAKE, NotificationManagerCompat.IMPORTANCE_HIGH).setName("锁屏语音键（亮屏）").build());
+                notifyMgr.createNotificationChannel(new NotificationChannelCompat.Builder(CHAT_MEDIA_CARD, NotificationManagerCompat.IMPORTANCE_DEFAULT).setName("锁屏媒体卡片").build());
             }
         }
         // 冷启动就把两个内置提示音装进 SoundPool：load 是异步的，等第一条消息来再初始化会漏掉第一声
@@ -148,8 +159,9 @@ public class Notify {
      *    TONE_GUANGGUANG 值沿用不改，老设置与同步包里的 "guangguang" 依旧有效。
      * ② 「奶声猫叫」chat_meow.wav：备选音，约 0.38 秒，取 v3 无损源 WAV。
      *
-     * 另外加载了第三个短音 chat_ptt.wav（对讲机「滴」，约 0.08 秒），它不是新消息提示音，
-     * 由 playVoiceSep() 供 ChatVoicePlayer 在自动播放 / 连播语音之间使用，两套互不干扰。
+ * 另外加载了第三个短音 chat_ptt.wav（启麦间隔音，取自真实对讲机「FS1200(建伍)」启麦音效，
+ * 0.113 秒 / 有效音约 0.09 秒，不是合成的纯音「滴」），它不是新消息提示音，
+ * 由 playVoiceSep() 供 ChatVoicePlayer 在自动播放 / 连播语音之间使用。
      * 因此 SoundPool 的 maxStreams 提到 2，提示音与间隔音先后响起时不会互相顶掉。
      *
      * 选哪个提示音由 ChatConfig.tone() 决定；响不响完全由 ChatClient.notifyGlobal 判断
@@ -190,7 +202,7 @@ public class Notify {
         }
     }
 
-    /** 提前把内置短音装进 SoundPool：避免第一条新消息 / 第一次试听 / 第一声「滴」赶上异步加载未完而不响 */
+    /** 提前把内置短音装进 SoundPool：避免第一条新消息 / 第一次试听 / 第一声启麦音赶上异步加载未完而不响 */
     public static void prewarmChatTone() {
         try {
             Tone t = Tone.INSTANCE;
@@ -223,11 +235,14 @@ public class Notify {
     }
 
     /**
-     * 自动播放 / 连播语音的「对讲机间隔音」：短促一声「滴」（约 0.13 秒有效音，主频约 1kHz，
-     * 300~3000Hz 通信窄带，带按键瞬态），模拟按下对讲机 PTT 键的通话许可音。
-     * 由 ChatVoicePlayer 在自动播放的语音开播前、以及连播切到下一条之前调用，滴完直接播语音；
+     * 自动播放 / 连播语音的「启麦间隔音」：短促一声，取自真实对讲机「FS1200(建伍)」启麦音效
+     * （马先生 2026-12-03 录屏指定；约 0.09 秒有效音，1200~1800Hz 的 FSK 数据突发，
+     * 有质感、不刺耳，替换掉原来合成的 1kHz 纯音「滴」）。
+     * 由 ChatVoicePlayer 在自动播放的语音开播前、以及连播切到下一条之前调用，响完直接播语音；
      * 手动点开的语音不调用。它与新消息提示音（一声「光」/ 猫叫）是两套独立的东西：
      * 不受 ChatConfig.msgTone() / tone() 开关控制，也不参与交流设置的同步。
+     * 会自动播放的语音消息在 ChatClient.notifyGlobal 里不再响「光」，一条消息只出这一声，
+     * 不会再出现「光」完又「滴」的重复；文字 / 图片消息仍照常响「光」。
      */
     public static void playVoiceSep() {
         try {
