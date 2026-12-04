@@ -38,6 +38,7 @@ import com.fongmi.android.tv.player.parse.ParseJob;
 import com.fongmi.android.tv.player.sync.SubtitleAutoSync;
 import com.fongmi.android.tv.player.track.TrackUtil;
 import com.fongmi.android.tv.setting.DanmakuSetting;
+import com.fongmi.android.tv.setting.DecodeSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.PreloadSetting;
 import com.fongmi.android.tv.setting.SpeedSetting;
@@ -75,7 +76,11 @@ public class PlayerManager implements ParseCallback {
 
     public PlayerManager(Callback callback) {
         this.callback = callback;
-        this.decode = PlayerEngine.HARD; // 默认硬解；软硬解只认播放页的手动选择，不再由本机状态自动改
+        // 沿用本机最后一次手动选的软 / 硬解（马先生 2026-12-04）：不再每部剧都回到硬解重切一次。
+        // 从没切过的设备读到默认硬解，行为不变；这个值只存本机，不参与任何同步（见 DecodeSetting）。
+        // 仍然只认播放页的手动选择，不会根据解码失败 / 丢帧自动改。
+        this.decode = DecodeSetting.getLastDecode();
+        DebugLog.d("Player", "沿用本机上次解码方式=" + (decode == PlayerEngine.SOFT ? "软解" : "硬解") + "（只在本机记，不参与同步）");
         this.runnable = this::onPlayTimeout;
         this.pendingStartPositionMs = C.TIME_UNSET;
         this.engine = PlayerEngineFactory.create(decode, listener);
@@ -565,6 +570,7 @@ public class PlayerManager implements ParseCallback {
 
     private void setDecode(int decode) {
         this.decode = decode;
+        DecodeSetting.putLastDecode(decode); // 手动切一次就记住，之后所有剧集 / 重启都沿用
         if (engine != null) {
             // EXO 的 RenderersFactory 在 player 创建时就固定了，软硬解要真正生效必须重建 engine
             if (engine.getType() == PlayerEngine.Type.EXO && spec != null) rebuildExoForDecode();

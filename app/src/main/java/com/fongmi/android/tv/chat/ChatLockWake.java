@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Build;
+import android.os.PowerManager;
 import android.text.TextUtils;
 
 import androidx.core.app.NotificationCompat;
@@ -21,6 +22,8 @@ import com.fongmi.android.tv.setting.LowSpec;
 import com.fongmi.android.tv.utils.DebugLog;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Util;
+
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 亮屏 → 拉起锁屏语音页的公共逻辑，两种监听模式共用：
@@ -57,6 +60,18 @@ import com.fongmi.android.tv.utils.Util;
  *  · 创建 PendingIntent 一律用普通 immutable PI，且整段兜住异常；创建失败也只降级，
  *    绝不再让 SCREEN_ON 广播把功能带崩。日志同时证实 canUseFullScreenIntent=已允许、
  *    渠道 importance=4，所以只要不崩，全屏通知这条官方豁免路径本来就能把页面拉起来。
+ *
+ * 5.6.214 的「有时能拉起来、有时拉不起来」收尾（2026-12-04 马先生反馈，查 AOSP / 小米资料）：
+ *  · 系统只在判定「锁屏 / 息屏」时才把 fullScreenIntent 真启页面；亮屏广播到达瞬间判成
+ *    「已点亮 / 已解锁」就只给横幅。且 ACTION_SCREEN_ON 与 isKeyguardLocked() 存在竞态，
+ *    亮屏那一瞬可能短暂返回 false，旧代码一次判定就 return，整条链路一步都不跑。
+ *  · 现改为：亮屏瞬间判到「没锁屏」不立刻放弃，350ms 后复判一次；同时用一条 2.5 秒的
+ *    WakeLock（ACQUIRE_CAUSES_WAKEUP）把亮屏状态坐实，避免拉起过程中屏幕又灭。
+ *  · 原来只有 800ms 一次兜底，失败就没机会了。改成 400/1100/2500ms 三次阶梯重试，
+ *    每次重新撤旧通知再发 + 重新拉起；页面一起来立即停，解锁 / 熄屏 / 又一次亮屏
+ *    用会话序号作废全部待跑回调，不会在桌面乱弹。
+ *  · 诊断日志补上 keyguard 判定与屏幕亮灭状态，下轮巡检能一眼分清是权限、渠道还是 ROM 拦截。
+ *  仅手机端生效：入口 Util.isMobile() 门禁，TV 清单不注册任何亮屏组件。
  */
 public final class ChatLockWake {
 
@@ -64,6 +79,10 @@ public final class ChatLockWake {
     private static final Object LOCK = new Object();
     private static BroadcastReceiver inProcess;
     private static boolean inProcessRegistered;
+    /** 每次亮屏 / 解锁 / 熄屏都递增：让旧的延迟复判与阶梯重试回调自动作废 */
+    private static final AtomicInteger WAKE_SEQ = new AtomicInteger();
+    /** 阶梯校验时点（相对上一次的间隔由调用方换算） */
+    private static final long[] RETRY_DELAYS = {400, 1100, 2500};
 
     private ChatLockWake() {
     }
@@ -85,10 +104,14 @@ public final class ChatLockWake {
                 String action = intent == null ? null : intent.getAction();
                 if (Intent.ACTION_SCREEN_ON.equals(action)) wake(ctx);
                 else if (Intent.ACTION_USER_PRESENT.equals(action)) {
-                    // 用户已解锁：锁屏页不能继续盖在桌面上，通知也一并撤掉
+                    // 用户已解锁：作废所有待跑的拉起回调，锁屏页不能继续盖在桌面上，通知一并撤掉
+                    WAKE_SEQ.incrementAndGet();
                     cancel(ctx);
                     ChatLockActivity.finishIfShowing();
-                } else if (Intent.ACTION_SCREEN_OFF.equals(action)) cancel(ctx);
+                } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    WAKE_SEQ.incrementAndGet();
+                    cancel(ctx);
+                }
             }
         };
     }
@@ -97,13 +120,32 @@ public final class ChatLockWake {
     public static void wake(Context ctx) {
         if (ctx == null || !Util.isMobile()) return;
         // onReceive 传进来的可能是 ReceiverRestrictedContext，发通知 / 拉 Activity 统一用 Application
-        // app 只在这里定一次：后面要被校验用的 lambda 捕获，必须是「实际上的 final」变量
         Context base = ctx.getApplicationContext();
         final Context app = base == null ? ctx : base;
         if (!ChatConfig.lockVoice() || !ChatConfig.autoPlayVoice() || !LowSpec.chat()) return;
+        final int seq = WAKE_SEQ.incrementAndGet();
         KeyguardManager km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
-        if (km == null || !km.isKeyguardLocked()) return; // 已解锁就不打扰
+        if (km == null) return;
+        if (!keyguardActive(km)) {
+            // 亮屏广播那一瞬 keyguard 状态可能还没稳定（三星 / vivo / 小米都有公开案例），
+            // 旧代码一次判定就 return，整条链路一步不跑 —— 这正是「有时拉不起来」的一个来源。
+            DebugLog.d(TAG, "亮屏瞬间锁屏状态未就绪，延迟复判");
+            App.post(() -> {
+                if (seq != WAKE_SEQ.get()) return; // 期间已解锁 / 熄屏 / 又亮了一次屏
+                KeyguardManager again = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+                if (again == null || !keyguardActive(again)) {
+                    DebugLog.d(TAG, "复判仍未锁屏，放弃拉起 " + envState(app));
+                    return;
+                }
+                beginWake(app, seq);
+            }, 350);
+            return;
+        }
+        beginWake(app, seq);
+    }
 
+    /** 真正发通知 + 拉页 + 挂阶梯校验；seq 用来作废解锁 / 熄屏 / 新一次亮屏之前的旧回调 */
+    private static void beginWake(Context app, int seq) {
         // 常驻模式下顺手把常驻通知里的频道刷新成最新值；进程内模式没有常驻通知，跳过
         if (ChatLockService.isRunning()) {
             try {
@@ -118,15 +160,17 @@ public final class ChatLockWake {
         boolean foreground = ChatLockActivity.isShowing();
         DebugLog.d(TAG, "亮屏拉起锁屏语音页 频道=" + (TextUtils.isEmpty(channel) ? "未选择" : channel)
                 + " 待查看=" + unread + " 常驻=" + ChatLockService.isRunning()
-                + " 页面前台=" + foreground
-                + " 全屏通知=" + fullScreenState(app)
-                + " 亮屏渠道=" + wakeChannelState(app));
+                + " 页面前台=" + foreground + " " + envState(app));
 
         // 页面本来就盖在锁屏上：不用重复启动，把亮屏通知收掉，别在通知栏留残影
         if (foreground) {
             cancel(app);
             return;
         }
+
+        // 把亮屏状态坐实：亮屏广播到达时系统可能刚要点亮 / 准备再次息屏，
+        // 短时 WakeLock 保证这几秒内全屏通知被按「锁屏场景」评估，且拉页过程中屏幕不灭。
+        holdScreen(app);
 
         Intent open = new Intent(app, ChatLockActivity.class);
         // REORDER_TO_FRONT：熄屏后页面只是 onStop、实例还在，把它直接提回栈顶复用，
@@ -150,8 +194,66 @@ public final class ChatLockWake {
         // 不依赖全屏 Intent 自动弹，主动把页面拉起来（安卓 14+ 走合法豁免路径）
         launch(app, open, pi);
 
-        // 后台启动限制多为「静默拒绝」，不抛异常，所以稍后验一次是否真的起来了
-        App.post(() -> verifyWake(app, open, pi, channel, unread), 800);
+        // 后台启动限制多为「静默拒绝」，不抛异常，所以分几个时点验一次是否真的起来了
+        App.post(() -> verifyWake(app, open, pi, channel, unread, seq, 0), RETRY_DELAYS[0]);
+    }
+
+    /** 亮屏瞬间 isKeyguardLocked() 可能短暂为 false，加一条受限输入模式辅助判定 */
+    private static boolean keyguardActive(KeyguardManager km) {
+        try {
+            return km.isKeyguardLocked() || km.inKeyguardRestrictedInputMode();
+        } catch (Throwable e) {
+            try {
+                return km.isKeyguardLocked();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
+    /** 环境快照：权限、渠道、键盘锁与屏幕亮灭，方便下轮从日志一眼定位 */
+    private static String envState(Context app) {
+        String kg;
+        try {
+            KeyguardManager km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+            kg = km == null ? "未知" : (km.isKeyguardLocked() ? "已锁" :
+                    (km.inKeyguardRestrictedInputMode() ? "受限" : "未锁"));
+        } catch (Throwable e) {
+            kg = "未知";
+        }
+        String screen = screenInteractive(app) ? "亮屏" : "息屏";
+        return "全屏通知=" + fullScreenState(app) + " 亮屏渠道=" + wakeChannelState(app)
+                + " 键盘锁=" + kg + " 屏幕=" + screen;
+    }
+
+    private static boolean screenInteractive(Context app) {
+        try {
+            PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isInteractive(); // 拿不到就当亮着，别把兜底误杀
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    /** 每次单独申请、带超时自动释放，不做引用计数、不留静态锁，绝不泄漏 */
+    private static void holdScreen(Context app) {
+        try {
+            PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return;
+            PowerManager.WakeLock wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "oktv:ChatLockWake");
+            wl.setReferenceCounted(false);
+            wl.acquire(2500);
+            App.post(() -> {
+                try {
+                    if (wl.isHeld()) wl.release();
+                } catch (Throwable ignored) {
+                }
+            }, 2600);
+        } catch (Throwable e) {
+            DebugLog.d(TAG, "亮屏保持唤醒失败（不影响拉起）" + e);
+        }
     }
 
     /**
@@ -202,17 +304,22 @@ public final class ChatLockWake {
         }
     }
 
-    /** 亮屏后校验：页面没起来就再兜底一次，并把环境信息写进日志，方便下次定位 */
-    private static void verifyWake(Context app, Intent open, PendingIntent pi, String channel, int unread) {
+    /**
+     * 阶梯校验：页面没起来就重新撤旧通知再发 + 重新拉起，最多三次。
+     * 页面一起来立即停；解锁 / 熄屏 / 又一次亮屏会让 seq 变化，旧回调直接作废，不会在桌面乱弹。
+     * 不再用单次 isKeyguardLocked() 判死 —— 亮屏瞬间那个值本来就不稳定，容易把兜底误杀。
+     */
+    private static void verifyWake(Context app, Intent open, PendingIntent pi,
+                                   String channel, int unread, int seq, int step) {
+        if (seq != WAKE_SEQ.get()) return;
         if (!ChatConfig.lockVoice() || !ChatConfig.autoPlayVoice() || !LowSpec.chat()) return;
         if (ChatLockActivity.isShowing()) {
-            DebugLog.d(TAG, "亮屏拉起校验通过：锁屏页已在前台");
+            DebugLog.d(TAG, "亮屏拉起校验通过：锁屏页已在前台 第" + (step + 1) + "次");
             return;
         }
-        KeyguardManager km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
-        if (km == null || !km.isKeyguardLocked()) return; // 用户已解锁，不该再弹
-        DebugLog.d(TAG, "亮屏拉起未生效，执行兜底重试 全屏通知=" + fullScreenState(app)
-                + " 亮屏渠道=" + wakeChannelState(app));
+        if (!screenInteractive(app)) return; // 屏幕又灭了，别再折腾
+        DebugLog.d(TAG, "亮屏拉起未生效，第" + (step + 1) + "次兜底重试 " + envState(app));
+        holdScreen(app);
         try {
             NotificationManagerCompat nm = NotificationManagerCompat.from(app);
             nm.cancel(Notify.CHAT_LOCK_WAKE_ID);
@@ -221,6 +328,16 @@ public final class ChatLockWake {
             DebugLog.d(TAG, "亮屏兜底通知发送失败 " + e);
         }
         launch(app, open, pi);
+        int next = step + 1;
+        if (next < RETRY_DELAYS.length) {
+            long delay = RETRY_DELAYS[next] - RETRY_DELAYS[step];
+            App.post(() -> verifyWake(app, open, pi, channel, unread, seq, next), delay);
+        } else {
+            App.post(() -> {
+                if (seq != WAKE_SEQ.get() || ChatLockActivity.isShowing()) return;
+                DebugLog.d(TAG, "三次兜底后锁屏页仍未生效 " + envState(app));
+            }, 600);
+        }
     }
 
     private static android.app.Notification buildWake(Context app, PendingIntent pi, String channel, int unread) {
@@ -234,6 +351,7 @@ public final class ChatLockWake {
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(true) // 三次阶梯重试共用一个 id，别反复弹横幅 / 出声
                 .setSound(null)
                 .setVibrate(null)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

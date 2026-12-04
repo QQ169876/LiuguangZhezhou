@@ -265,6 +265,7 @@ public class Push {
             if (key == null || key.startsWith("webdav_") || key.startsWith("moontv_") || key.startsWith("ai_")) continue;
             if (key.startsWith("low_spec")) continue; // 低配置主开关与分项都是本机性能设置，不推给别人
             if (key.equals("incognito")) continue; // 无痕模式是本机隐私开关，推过去会让对面也悄悄不记播放记录
+            if (key.startsWith("hwdec_")) continue; // 本机最后一次软 / 硬解（及硬解自保标记）：各设备解码能力不同，不推给别人
             if (key.equals(HOST)) continue;
             // 交流设置（chat_*）已拆成独立的「交流设置」勾选项，走 chat(host) 专项 action，
             // 不再夹带在「系统设置」里 —— 否则勾系统设置就会把昵称一起推过去，且两边重复推。

@@ -13,6 +13,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -56,6 +57,14 @@ import java.util.List;
  * 不常驻：前台服务只在「开始录音 → 发送完成」这几秒存在，发完立刻 stopSelf；
  * 「后台常驻服务」「开机自动启动」两个开关完全不受影响。开关本机独有、不参与同步。
  * TV 端 Util.isMobile() 为 false，所有入口直接返回，清单里也不注册任何组件。
+ *
+ * 不抢别人的媒体位（马先生 2026-12-04）：系统里只要有媒体正在出声（音乐 / 播客 / 视频），
+ * 卡片就自动让位——MediaSession 不置 active、通知去掉 MediaStyle，锁屏媒体控制区继续留给对方；
+ * 自己这条降级成一条普通静默通知，最后一条消息和三个按键还在，随时能点录音。
+ * 对方停了过几秒自动恢复成原来的媒体卡片；切歌 / 暂停那点间隙不会来回闪。
+ * 只有空闲态让位，用户一旦按下录音键（STARTING / RECORDING / SENDING）就立刻恢复完整卡片，
+ * 因为那几秒的前台服务通知和「再点一下发送」必须看得见、点得到，不能中途被抽走。
+ * 判断只用系统公开的音频状态，不需要通知使用权、不加权限、不加设置项、不参与同步。
  */
 public final class ChatMediaCard {
 
@@ -69,6 +78,13 @@ public final class ChatMediaCard {
     public static final String ACTION_START_RECORD = PREFIX + "START_RECORD";
     public static final String ACTION_STOP_SERVICE = PREFIX + "STOP_SERVICE";
 
+    /** 让位巡检：只查一次本地音频状态，不联网不申请焦点，前台 3 秒、退到后台或锁屏 5 秒 */
+    private static final long WATCH_FIRST_MS = 1000;
+    private static final long WATCH_FOREGROUND_MS = 3000;
+    private static final long WATCH_BACKGROUND_MS = 5000;
+    /** 别的媒体刚停先缓一会儿再恢复，避免切歌 / 暂停那几秒卡片来回闪 */
+    private static final long RESUME_GRACE_MS = 4000;
+
     private static final ChatMediaCard INSTANCE = new ChatMediaCard();
 
     public static ChatMediaCard get() {
@@ -78,7 +94,14 @@ public final class ChatMediaCard {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ChatRecorder recorder = new ChatRecorder();
     private MediaSession session;
+    /** 会话当前是否已 active：录音时每秒刷一次卡片，别把同一个值反复广播给系统 */
+    private boolean sessionActive;
     private volatile boolean visible;
+    /** 当前正给别的媒体让位：不占媒体卡片位，只留一条普通通知 */
+    private volatile boolean yielding;
+    /** 上一次检测到别的媒体的时刻，用于恢复前的宽限 */
+    private volatile long lastBusyAt;
+    private volatile boolean watching;
     /** IDLE / STARTING / RECORDING / SENDING */
     private volatile String phase = "IDLE";
     /** 临时状态文案，覆盖标题；空则显示最后一条消息 */
@@ -102,6 +125,7 @@ public final class ChatMediaCard {
         }
         main.post(() -> {
             visible = true;
+            startMediaWatch();
             refresh();
         });
     }
@@ -113,6 +137,7 @@ public final class ChatMediaCard {
             if ("RECORDING".equals(phase)) pendingAutoChannel = channel;
             else ChatConfig.selectChannel(channel); // 只写当前频道，不重排列表，避免 WS 误重连
             visible = true;
+            startMediaWatch();
             refresh();
         });
     }
@@ -184,6 +209,75 @@ public final class ChatMediaCard {
                     DebugLog.d(TAG, "点卡片打开交流页被系统拦截 " + e);
                 }
             }
+        }
+    }
+
+    // ---------- 让位给别的媒体 ----------
+
+    private final Runnable mediaWatch = new Runnable() {
+        @Override
+        public void run() {
+            if (!cardUsable()) {
+                stopMediaWatch();
+                return;
+            }
+            boolean before = yielding;
+            updateYield();
+            if (before != yielding) refresh(); // 只有让位状态翻转才重建通知，平时一次 notify 都不发
+            main.postDelayed(this, App.activity() == null ? WATCH_BACKGROUND_MS : WATCH_FOREGROUND_MS);
+        }
+    };
+
+    /** 卡片开着才巡检；开关关掉、低配模式关交流、通知权限被收走时自动停，不留常驻定时器 */
+    private boolean cardUsable() {
+        return Util.isMobile() && visible && ChatConfig.mediaCard() && LowSpec.chat() && Notify.granted();
+    }
+
+    private void startMediaWatch() {
+        if (watching) return;
+        watching = true;
+        main.removeCallbacks(mediaWatch);
+        main.postDelayed(mediaWatch, WATCH_FIRST_MS);
+    }
+
+    private void stopMediaWatch() {
+        watching = false;
+        main.removeCallbacks(mediaWatch);
+    }
+
+    /**
+     * 刷新通知前对齐让位状态。这里只改一个布尔，真正生效在 buildNotification()：
+     * 让位时不把 MediaSession 置 active、通知不带 MediaStyle，系统就不认为我们是「正在播放的媒体」，
+     * 锁屏 / 通知栏那块媒体控制区继续归对方，我们只是一条普通静默通知。
+     * 录音 / 发送中一律不让位，前台服务通知和「再点一下发送」不能被抽走。
+     */
+    private void updateYield() {
+        boolean busy = "IDLE".equals(phase) && otherMediaActive();
+        long now = SystemClock.elapsedRealtime();
+        if (busy) lastBusyAt = now;
+        boolean grace = !busy && lastBusyAt > 0 && now - lastBusyAt < RESUME_GRACE_MS;
+        boolean next = busy || grace;
+        if (next == yielding) return;
+        yielding = next;
+        DebugLog.d(TAG, next ? "检测到别的媒体在播，卡片让出媒体位" : "别的媒体已停，卡片恢复");
+    }
+
+    /**
+     * 系统当前有没有媒体在出声（马先生 2026-12-04：别去抢那张卡片的位置）。
+     *
+     * 只用 AudioManager.isMusicActive()：所有版本都有、不需要任何权限、一次轻量查询，
+     * 且只认媒体流——通知提示音 / 闹钟 / 通话都不会误触发，也不用去申请通知使用权。
+     * 不去区分到底是谁在放：别的 app 放音乐，位置当然留给它的卡片；本 APP 自己在放影片 / 语音，
+     * 播放器自己的媒体卡片也更该在那儿，这张聊天卡片没必要同时占着位。
+     * 拿不到音频服务或查询出错一律按「没有媒体」处理，绝不能因为检测失败把卡片弄丢。
+     */
+    private boolean otherMediaActive() {
+        try {
+            AudioManager am = (AudioManager) App.get().getSystemService(Context.AUDIO_SERVICE);
+            return am != null && am.isMusicActive();
+        } catch (Throwable e) {
+            DebugLog.d(TAG, "其它媒体检测失败，按不让位处理 " + e);
+            return false;
         }
     }
 
@@ -422,7 +516,8 @@ public final class ChatMediaCard {
         return b;
     }
 
-    private MediaSession ensureSession() {
+    /** active=false 时只把会话置为非活跃，不 release：token 不变，恢复时直接置回来就行 */
+    private MediaSession ensureSession(boolean active) {
         if (session == null) {
             session = new MediaSession(App.get(), "ChatMediaCard");
             session.setFlags(MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
@@ -453,7 +548,10 @@ public final class ChatMediaCard {
                 }
             });
         }
-        session.setActive(true);
+        if (sessionActive != active) {
+            session.setActive(active);
+            sessionActive = active;
+        }
         return session;
     }
 
@@ -466,24 +564,34 @@ public final class ChatMediaCard {
     /** 构建卡片：前台服务与通知刷新共用同一份，保证状态与界面永远一致 */
     public Notification buildNotification() {
         Context app = App.get();
-        MediaSession s = ensureSession();
+        // 录音 / 发送中一律不让位：前台服务通知那几秒必须是完整卡片，用户还得再点一下发送
+        boolean yieldNow = yielding && "IDLE".equals(phase);
+        boolean recording = "RECORDING".equals(phase);
+        MediaSession s = ensureSession(!yieldNow);
 
         long dur = durationMs();
         Bitmap art = artwork(); // 录音时每秒刷新一次，封面只生成一张复用，别每帧建两张 Bitmap
-        MediaMetadata.Builder md = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, title())
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle())
-                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
-        if (dur > 0) md.putLong(MediaMetadata.METADATA_KEY_DURATION, dur);
-        s.setMetadata(md.build());
+        if (yieldNow) {
+            // 让位时连会话内容一起清干净：不 active、metadata 置空、状态置停止，
+            // 免得个别 ROM 仍把一个 inactive 会话算进锁屏媒体控制区
+            s.setMetadata(new MediaMetadata.Builder().build());
+            s.setPlaybackState(new PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_STOPPED, 0, 0f, SystemClock.elapsedRealtime()).build());
+        } else {
+            MediaMetadata.Builder md = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, title())
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle())
+                    .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art);
+            if (dur > 0) md.putLong(MediaMetadata.METADATA_KEY_DURATION, dur);
+            s.setMetadata(md.build());
 
-        boolean recording = "RECORDING".equals(phase);
-        PlaybackState.Builder ps = new PlaybackState.Builder()
-                .setActions(PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SKIP_TO_NEXT
-                        | PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_STOP)
-                .setState(recording ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
-                        recording ? recorder.elapsedSec() * 1000L : 0, 1f, SystemClock.elapsedRealtime());
-        s.setPlaybackState(ps.build());
+            PlaybackState.Builder ps = new PlaybackState.Builder()
+                    .setActions(PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SKIP_TO_NEXT
+                            | PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_STOP)
+                    .setState(recording ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                            recording ? recorder.elapsedSec() * 1000L : 0, 1f, SystemClock.elapsedRealtime());
+            s.setPlaybackState(ps.build());
+        }
 
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(app, Notify.CHAT_MEDIA_CARD)
@@ -493,7 +601,6 @@ public final class ChatMediaCard {
                 .setContentText(subtitle())
                 .setLargeIcon(art)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setCategory(Notification.CATEGORY_TRANSPORT)
                 .setOnlyAlertOnce(true)
                 .setOngoing(false)
                 .setAutoCancel(false)
@@ -510,14 +617,21 @@ public final class ChatMediaCard {
                 recording ? "停止并直接发送" : "开始录音", pi(ACTION_RECORD, 2)).build());
         b.addAction(new Notification.Action.Builder(
                 Icon.createWithResource(app, R.drawable.ic_media_next), "下一频道", pi(ACTION_NEXT, 3)).build());
-        b.setStyle(new Notification.MediaStyle()
-                .setMediaSession(s.getSessionToken())
-                .setShowActionsInCompactView(0, 1, 2));
+        if (yieldNow) {
+            // 普通静默通知：最后一条消息和三个按键都还在，但不再是「媒体卡片」，不抢那块位置
+            b.setCategory(Notification.CATEGORY_MESSAGE);
+        } else {
+            b.setCategory(Notification.CATEGORY_TRANSPORT);
+            b.setStyle(new Notification.MediaStyle()
+                    .setMediaSession(s.getSessionToken())
+                    .setShowActionsInCompactView(0, 1, 2));
+        }
         return b.build();
     }
 
     private void refresh() {
         if (!Util.isMobile() || !visible || !ChatConfig.mediaCard()) return;
+        updateYield(); // 每次刷新顺带对齐一次让位状态，录音一按下就能立刻恢复完整卡片
         try {
             Notification n = buildNotification();
             NotificationManager nm = (NotificationManager) App.get().getSystemService(Context.NOTIFICATION_SERVICE);
@@ -532,6 +646,9 @@ public final class ChatMediaCard {
     private void hide() {
         main.post(() -> {
             visible = false;
+            stopMediaWatch();
+            yielding = false;
+            lastBusyAt = 0;
             if ("RECORDING".equals(phase) || "STARTING".equals(phase)) {
                 recorder.cancel();
                 stopTick();
@@ -551,6 +668,7 @@ public final class ChatMediaCard {
                 } catch (Throwable ignored) {
                 }
                 session = null;
+                sessionActive = false;
             }
             if (Util.isMobile()) ChatMediaCardService.stop(App.get());
         });
