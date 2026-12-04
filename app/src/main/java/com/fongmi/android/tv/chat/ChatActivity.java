@@ -1219,6 +1219,9 @@ public class ChatActivity extends AppCompatActivity {
             if (adapter != null) adapter.set(new ArrayList<ChatMessage>());
             before = 0;
             pendingReload = true;
+        } else if (e.getType() == ChatEvent.Type.VOICE_STATE) {
+            // 语音播完只重绘这一条气泡：不整表刷新，滚动位置与 TV 遥控器焦点都不动
+            if (adapter != null) adapter.refreshVoice(e.getId());
         }
     }
 

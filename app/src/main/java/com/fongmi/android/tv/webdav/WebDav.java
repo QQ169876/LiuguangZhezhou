@@ -67,6 +67,39 @@ public class WebDav {
         }
     }
 
+    /**
+     * 轻量版本探测：PROPFIND Depth:0 只问同步文件的 ETag / 最后修改时间 / 长度，
+     * 不下载那份 90KB 正文。30 秒周期巡检靠它判断「别的设备有没有推过新数据」，
+     * 没变就整轮跳过，只有变了才真跑一次同步。
+     * 返回空串 = 服务器没给这些属性（上层退化成直接同步）；"missing" = 云端还没有文件。
+     * 请求带时间戳和 no-cache，避免 CDN / 反代把上一次的属性缓存下来，那样永远探不到变化。
+     */
+    public static String stamp(String url) throws IOException {
+        String target = url.concat(url.contains("?") ? "&" : "?").concat("_t=").concat(String.valueOf(System.currentTimeMillis()));
+        Request request = prepare(url).method("PROPFIND", null).addHeader("Depth", "0")
+                .url(target).addHeader("Cache-Control", "no-cache").addHeader("Pragma", "no-cache").build();
+        try (Response response = client.newCall(request).execute()) {
+            int code = response.code();
+            if (code == 404) return "missing";
+            if (code == 401 || code == 403) throw new IOException("Auth failed (" + code + ")");
+            if (code != 207 && code != 200) throw new IOException("PROPFIND failed (" + code + ")");
+            if (response.body() == null) return "";
+            String xml = response.body().string();
+            String etag = prop(xml, "getetag");
+            String modified = prop(xml, "getlastmodified");
+            String length = prop(xml, "getcontentlength");
+            return etag.isEmpty() && modified.isEmpty() && length.isEmpty() ? "" : etag + "|" + modified + "|" + length;
+        }
+    }
+
+    /** 取 PROPFIND 响应里某个属性值；命名空间前缀（d:/D:/lp1:/无前缀）一律兼容 */
+    private static String prop(String xml, String name) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "<(?:[A-Za-z0-9_.-]+:)?+" + name + "[^>]*>\\s*([^<]*?)\\s*</",
+                java.util.regex.Pattern.CASE_INSENSITIVE).matcher(xml);
+        return m.find() ? m.group(1).trim() : "";
+    }
+
     public static void createFolder(String url) throws IOException {
         try (Response response = client.newCall(prepare(url).method("MKCOL", null).build()).execute()) {
             int code = response.code();

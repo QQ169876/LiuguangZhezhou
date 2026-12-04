@@ -25,7 +25,7 @@ public class ChatEvent {
     private long seq;
     private long ts;
 
-    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD, REMOVE, CLEARED }
+    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD, REMOVE, CLEARED, VOICE_STATE }
 
     private ChatEvent(Type type) {
         this.type = type;
@@ -34,6 +34,13 @@ public class ChatEvent {
     /** 未读计数变化：通知首页刷新交流图标角标，不携带具体内容 */
     public static void unread() {
         EventBus.getDefault().post(new ChatEvent(Type.UNREAD));
+    }
+
+    /** 一条语音播完：交流页据此只重绘这一条气泡的颜色，不整表刷新 */
+    public static void voiceState(String id) {
+        ChatEvent e = new ChatEvent(Type.VOICE_STATE);
+        e.id = id;
+        EventBus.getDefault().post(e);
     }
 
     /** 全部清理：交流页据此清屏、游标归零，首页角标一并归零 */

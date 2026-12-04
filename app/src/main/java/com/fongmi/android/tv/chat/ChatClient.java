@@ -233,8 +233,9 @@ public class ChatClient {
     }
 
     /**
-     * 交流设置经局域网推送 / WebDAV 同步落地后调用：若服务器地址或频道相对当前连接变了，
-     * 才重连一次；没变则什么都不做（幂等，播放同步每半分钟触发也不会反复断线）。
+     * 交流设置经「设置分享码 / 局域网推送 / 本地备份恢复」落地后调用：若服务器地址或频道
+     * 相对当前连接变了，才重连一次；没变则什么都不做（幂等，播放同步每半分钟触发也不会反复断线）。
+     * 网盘双向同步不带服务器与频道（WebDavData.syncExcluded），不会再从这里触发重连。
      * 频道列表变化也要重连 —— joinRooms 只在 onOpen 时执行。
      */
     public void checkSettings() {
@@ -518,6 +519,12 @@ public class ChatClient {
         ChatConfig.addChannel(channel); // 频道由同步/分享带过来时顺手补进已加入列表
         ChatMessage m = toMessage(j, channel);
         ChatDatabase.get().dao().insert(m);
+        // 未听语音标记：只给「别人发来的、本机还没播过」的新语音打标，气泡用亮蓝区分。
+        // 历史补拉（onHistory）刻意不打标：重连 / 补拉不能把已听过的消息又变回未听，
+        // 升级前的老消息也默认按已听处理，不会一升级满屏换色。自己发的语音同样不打标。
+        if ("voice".equals(m.kind) && !ChatAdapter.isMine(m, m.getPlain())) {
+            ChatConfig.markVoiceUnplayed(channel, m.id);
+        }
         DebugLog.d("Chat", "实时消息到达 id=" + m.id + " kind=" + m.kind + " ch=" + channel);
         // 锁屏页的红点/自动切频道信号：必须在 post MESSAGE 之前写好，EventBus 默认 POSTING 同步派发，
         // 订阅者拿到事件时要能读到最新计数。仅手机端且锁屏语音键开启时才记，TV 端 / 未开启时零开销。

@@ -118,6 +118,20 @@ public class WebDavSetting {
         Prefers.put("webdav_last", time);
     }
 
+    /**
+     * 上一次看到的云端同步文件版本（ETag / 最后修改时间 / 长度）。
+     * 30 秒周期巡检拿它跟云端比对，没变就整轮跳过；本机刚写回的文件也会立刻记上新版本，
+     * 免得自己写一次、下一轮又当成「别人改了」再拉一次，两台设备来回刷。
+     * webdav_ 前缀本来就是本机独有，不参与同步。
+     */
+    public static String getStamp() {
+        return Prefers.getString("webdav_stamp");
+    }
+
+    public static void putStamp(String stamp) {
+        Prefers.put("webdav_stamp", stamp == null ? "" : stamp);
+    }
+
     public static String getDevice() {
         String device = Prefers.getString("webdav_device");
         if (device.isEmpty()) putDevice(device = UUID.randomUUID().toString().substring(0, 8));

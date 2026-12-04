@@ -69,6 +69,21 @@ public class SyncManager {
     /** 等用户对「批量删除确认」弹窗表态的最长时间（秒）：超时按误删处理，删除不生效 */
     private static final long ANSWER_TIMEOUT = 60;
 
+    /**
+     * 周期巡检：每 30 秒问一次云端同步文件的版本，没变就整轮跳过，变了才真跑一趟同步。
+     * 以前 WebDAV 这条路只在「开机 15 秒」「本机记录/收藏变化后 20 秒」「播放期 30 秒且 dirty」
+     * 才会动，跑完绝不续期；两台设备都开着、谁都不动，就永远拉不到对方的改动（影视站那路
+     * 反而在 silent() 里会自己接下一轮，所以日志里只见影视站跑、不见 WebDAV 跑）。
+     * 前台 30 秒，退到后台/锁屏降到 2 分钟，别在后台空耗电。
+     */
+    private static final int POLL_PERIOD = 30;
+    private static final long POLL_BACKGROUND_GAP = 120 * 1000L;
+    /** 服务器不给版本属性时的兜底：最多 5 分钟才空跑一次完整同步 */
+    private static final long POLL_FALLBACK_GAP = 5 * 60 * 1000L;
+    private static final AtomicBoolean polling = new AtomicBoolean(false);
+    private static final AtomicLong lastProbe = new AtomicLong();
+    private static final AtomicLong lastFallback = new AtomicLong();
+
     private static final AtomicBoolean busy = new AtomicBoolean(false);
     private static final AtomicBoolean dirty = new AtomicBoolean(false);
     private static final AtomicInteger failures = new AtomicInteger();
@@ -87,6 +102,7 @@ public class SyncManager {
     private static final String KEY_ADOPT = "webdav_owner_adopt_2";
     private static ScheduledFuture<?> future;
     private static ScheduledFuture<?> playTask;
+    private static ScheduledFuture<?> pollTask;
 
     public interface Listener {
         void done(boolean success, String message);
@@ -111,14 +127,16 @@ public class SyncManager {
     public static void boot() {
         if (!LowSpec.sync()) return;
         clearQuiet();
-        post(15);
+        post(15);          // 开机后照旧先来一趟完整同步
+        startPoll();       // 之后常驻周期巡检，别的设备改了也能拉过来
     }
 
-    /** 低配置模式：取消排队中的自动同步与播放期同步任务 */
+    /** 低配置模式：取消排队中的自动同步、播放期同步与周期巡检 */
     public static synchronized void shutdown() {
         clearQuiet();
         cancel();
         stopPlayback();
+        stopPoll();
     }
 
     public static void touch() {
@@ -183,6 +201,75 @@ public class SyncManager {
         future = null;
     }
 
+    /** 常驻周期巡检：一个进程只挂一条，重复 boot() 不会叠出好几条定时器 */
+    private static synchronized void startPoll() {
+        if (!LowSpec.sync()) return;
+        if (pollTask != null && !pollTask.isDone()) return;
+        pollTask = Task.scheduler().scheduleAtFixedRate(SyncManager::pollTick, POLL_PERIOD, POLL_PERIOD, TimeUnit.SECONDS);
+        DebugLog.d("Sync", "WebDAV 周期巡检已启动：每 " + POLL_PERIOD + " 秒探一次云端版本");
+    }
+
+    private static synchronized void stopPoll() {
+        if (pollTask != null) pollTask.cancel(false);
+        pollTask = null;
+    }
+
+    /**
+     * 一轮巡检：只发一个 PROPFIND 问版本，不下载 90KB 正文。
+     * 定时任务跑在单线程 scheduler 上，真正干活丢到线程池，别让一次网络等待把
+     * 播放期同步、延迟同步这些定时任务全堵住。
+     */
+    private static void pollTick() {
+        try {
+            if (!LowSpec.sync()) { stopPoll(); return; }
+            if (!playable()) return;
+            if (SystemClock.elapsedRealtime() < quietUntil.get()) return;
+            if (busy.get() || polling.get()) return;
+            long now = System.currentTimeMillis();
+            // 退到后台/锁屏降到 2 分钟一次；前台保持 30 秒
+            if (App.activity() == null && now - lastProbe.get() < POLL_BACKGROUND_GAP) return;
+            lastProbe.set(now);
+            if (!polling.compareAndSet(false, true)) return;
+            Task.execute(SyncManager::pollRemote);
+        } catch (Throwable ignored) {
+            // scheduleAtFixedRate 里抛一次异常，后面所有轮次都会被静默取消，必须兜住
+        }
+    }
+
+    private static void pollRemote() {
+        try {
+            if (!LowSpec.sync() || !playable()) return;
+            if (SystemClock.elapsedRealtime() < quietUntil.get()) return;
+            String url = WebDavSetting.getFileUrl();
+            String stamp;
+            try {
+                stamp = WebDav.stamp(url);
+            } catch (Throwable e) {
+                // 探测失败（网络抖动 / 服务器不支持 PROPFIND 属性）：不惊动用户，也不算进
+                // 「连续失败」把自动同步关掉，等下一轮；真要查有 DebugLog 一行。
+                DebugLog.d("Sync", "周期巡检探测跳过：" + describe(e));
+                return;
+            }
+            if (stamp.isEmpty()) {
+                // 服务器没给 ETag / 修改时间：退化成低频完整同步，别 30 秒白跑一趟
+                if (System.currentTimeMillis() - lastFallback.get() < POLL_FALLBACK_GAP) return;
+                lastFallback.set(System.currentTimeMillis());
+                DebugLog.d("Sync", "周期巡检：服务器未给版本属性，按低频兜底同步");
+                silent();
+                return;
+            }
+            String known = WebDavSetting.getStamp();
+            if (stamp.equals(known)) return; // 云端没变：整轮跳过，连正文都不下载
+            WebDavSetting.putStamp(stamp);
+            DebugLog.d("Sync", "周期巡检：云端有更新，触发一次同步");
+            silent();
+        } catch (Throwable ignored) {
+            // 巡检自己绝不能把定时线程带崩
+        } finally {
+            polling.set(false);
+        }
+    }
+
     private static void silent() {
         if (!LowSpec.sync()) return;
         // 冷却中：上一趟撞的是「云端文件损坏 / 配置没填」这种不会自愈的确定性错误，
@@ -199,7 +286,9 @@ public class SyncManager {
         if (!busy.compareAndSet(false, true)) return;
         SyncStatus.begin(R.string.sync_status_webdav); // 让用户在右下角看见这一趟在跑
         try {
-            doSync();
+            // 周期巡检拉下来的这一趟：本机没有待推改动就只落库、不写回云端。
+            // 否则 A 写一次 B 探到变化再写一次，两台设备会永远互刷 ETag。
+            doSync(dirty.get());
             failures.set(0);
             dirty.set(false);
             SyncStatus.finish(R.string.sync_status_webdav, true);
@@ -267,7 +356,7 @@ public class SyncManager {
 
     public static void sync(Listener listener) {
         if (!switchConfirmed(listener)) return;
-        Task.execute(() -> notify(listener, () -> doSync()));
+        Task.execute(() -> notify(listener, () -> doSync(true)));
     }
 
     public static void push(Listener listener) {
@@ -489,7 +578,12 @@ public class SyncManager {
         return new Exception(ResUtil.getString(res));
     }
 
-    private static String doSync() throws Exception {
+    /**
+     * writeBack=false 只用于周期巡检拉下来的那一趟（本机 dirty 为 false）：合并结果只落本机，
+     * 不写回云端，否则 A 写一次 B 探到版本变了又写一次，两台设备会永远互刷 ETag。
+     * 基线照样更新，保证下次云端真变了时仍以这份合并结果为共同祖先。
+     */
+    private static String doSync(boolean writeBack) throws Exception {
         check();
         Owner.touch();
         String url = WebDavSetting.getFileUrl();
@@ -508,7 +602,8 @@ public class SyncManager {
         absorb(merged, bookRecord, bookFavorite); // 拉下来/推上去的都归当前同步标识
         boolean changed = apply(merged, localData);
         merged.setTime(System.currentTimeMillis());
-        save(url, merged);
+        if (writeBack) save(url, merged);
+        else writeBaseline(WebDavData.from(trim(merged))); // 不写云端，但本机基线要跟上
         Owner.save(Owner.DAV, Owner.RECORD, bookRecord);
         Owner.save(Owner.DAV, Owner.FAVORITE, bookFavorite);
         notifyDataChanged();
@@ -612,9 +707,11 @@ public class SyncManager {
         db.getLiveDao().delete();
         db.getConfigDao().delete();
         Star.deleteAll();
-        // 偏好项：本机独有的和三项源的留下，其余全抹掉（不抹就是「云端没这项、本机还留着」的合并）
+        // 偏好项：本机独有的、三项源、以及交流服务器/频道三项的留下，其余全抹掉
+        // （不抹就是「云端没这项、本机还留着」的合并）。服务器与频道不参与双向同步，
+        //  云端覆盖本机时也不能把它们删掉，否则每台设备都会被统一成同一套频道。
         for (String key : new ArrayList<>(Prefers.getPrefers().getAll().keySet())) {
-            if (WebDavData.localOnly(key) || WebDavData.isSourcePref(key)) continue;
+            if (WebDavData.localOnly(key) || WebDavData.syncExcluded(key) || WebDavData.isSourcePref(key)) continue;
             Prefers.remove(key);
         }
         if (WebDavSetting.isCookie()) CookieStore.clear();
@@ -829,6 +926,7 @@ public class SyncManager {
         Map<String, Object> result = new LinkedHashMap<>();
         for (String name : keys) {
             if (WebDavData.localOnly(name)) continue;
+            if (WebDavData.syncExcluded(name)) continue; // 服务器 / 频道不参与双向同步
             if (WebDavData.isSourcePref(name)) continue; // config_ 键不参与同步
             Object b = base.get(name);
             Object l = local.get(name);
@@ -1223,6 +1321,7 @@ public class SyncManager {
         AppDatabase.get().getHistoryDao().insertOrUpdate(backup.getHistory());
         for (Map.Entry<String, ?> entry : backup.getPrefers().entrySet()) {
             if (WebDavData.localOnly(entry.getKey())) continue;
+            if (WebDavData.syncExcluded(entry.getKey())) continue; // 服务器 / 频道不参与双向同步
             if (WebDavData.isSourcePref(entry.getKey())) continue;
             Prefers.put(entry.getKey(), entry.getValue());
         }
@@ -1244,6 +1343,7 @@ public class SyncManager {
         for (Map.Entry<String, ?> entry : target.entrySet()) {
             String name = entry.getKey();
             if (WebDavData.localOnly(name)) continue;
+            if (WebDavData.syncExcluded(name)) continue; // 服务器 / 频道不参与双向同步
             if (WebDavData.isSourcePref(name)) continue;
             // 老版本发送端的「系统设置」里还带着 ai_models 整串：按条合并，别整块覆盖掉本机的增删改
             if (AiSetting.KEY_MODELS.equals(name)) {
@@ -1288,8 +1388,9 @@ public class SyncManager {
                 RefreshEvent.home();     // 首页重新拉分类 + 重设标题
                 RefreshEvent.category(); // 分类页原地重读
             }
-            // 交流设置（服务器地址/频道）随全量 Prefers 同步/推送落地后，让聊天连接对齐新设置：
-            // 幂等，仅当地址或频道真的变了才重连，没变什么都不做。
+            // 交流设置（服务器地址/频道）经「设置分享码 / 局域网推送 / 本地备份恢复」落地后，
+            // 让聊天连接对齐新设置：幂等，仅当地址或频道真的变了才重连。
+            // 网盘双向同步已不带这两项（WebDavData.syncExcluded），这里只为主动路径兜底。
             com.fongmi.android.tv.chat.ChatClient.get().checkSettings();
             // 同步路径不发 home()/category()/size()：首页分类、节目单、搜索结果都不重拉
             // history() 已让首页重建最近观看，home() 已重拉分类，不必再发 size() 重复请求

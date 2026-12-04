@@ -278,6 +278,10 @@ public class ChatVoicePlayer {
             player.setDataSource(path);
             player.setOnCompletionListener(mp -> {
                 if (player != mp) return;
+                // 真正播完才算「已听」：中途停止 / 下载失败 / 播放报错都保持未播色，
+                // 气泡继续提醒这条还没听。current 此刻仍是刚播完的这一条（连播下一条要等 onItemEnded）。
+                ChatMessage done = current;
+                if (done != null) ChatConfig.markVoicePlayed(done.channel, done.id);
                 release();
                 if (myToken == token.get()) onItemEnded(true);
             });

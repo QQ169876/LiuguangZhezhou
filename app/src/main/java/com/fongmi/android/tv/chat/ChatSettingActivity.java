@@ -40,6 +40,10 @@ import java.util.List;
 /**
  * 交流设置：与「播放设置」平行的独立页面，手机 / TV 两端共用这一套 UI 与逻辑。
  * APP 整体设置里的「交流设置」和交流窗口右上角的「设置」都指向这里，避免两处各写一份。
+ *
+ * 双端约定（马先生 2026-12-04）：本页及交流模块的功能性改动一律手机 / TV 通用，
+ * 只有「锁屏界面显示」「通知栏媒体卡片」这类仅手机端存在的功能才允许只在手机端分支里改；
+ * 即时生效、同步范围、频道规则、提示音、服务器等改动两端都要覆盖到。
  */
 public class ChatSettingActivity extends AppCompatActivity {
 
@@ -58,7 +62,7 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox toneBox;
     private Button tonePickBtn;
     private String pendingTone;
-    /** 「滋」间隔提示音音量：0~100，默认 50。选中不立即落盘，和音源一样点「保存」才生效 */
+    /** 「滋」间隔提示音音量：0~100，默认 50。选中即落盘并试听，改动即时生效 */
     private Button sepVolBtn;
     private int pendingSepVolume;
     private CheckBox muteFullBox;
@@ -80,8 +84,10 @@ public class ChatSettingActivity extends AppCompatActivity {
     /** 开关联动时 setChecked 会回调自己的 listener，用标志位防递归 */
     private boolean lockLinking;
     private boolean lockModeLinking;
-    /** 用户是否手动动过锁屏这一组开关：没动过才允许 onResume 用持久化的值纠正 UI */
-    private boolean lockTouched;
+    /** 按持久化值回刷 UI 期间禁止回写，避免联动把刚读出来的值又按旧界面状态覆盖回去 */
+    private boolean refreshing;
+    /** buildUI 完成前不许提交（低配模式 onCreate 直接 finish 时字段还是 null） */
+    private boolean uiReady;
     private final List<View> focusables = new ArrayList<>();
 
     @Override
@@ -109,10 +115,11 @@ public class ChatSettingActivity extends AppCompatActivity {
         super.onResume();
         // 进交流设置同样撤掉通知栏里的交流提醒，和打开聊天页保持一致
         com.fongmi.android.tv.utils.Notify.cancelChat();
-        // 常驻通知上的「关闭锁屏语音键」动作会直接改配置；用户没在本页动过开关时，
-        // 回到本页按持久化值纠正整组 UI。动过就不再覆盖，否则申请权限弹框回来会把
-        // 用户还没保存的勾选弹回去。
-        if (lockBox != null && !lockTouched) {
+        // 改动即时落盘，不再有「未保存的勾选」需要保护：常驻通知上的「关闭锁屏语音键」
+        // 会直接改配置，回到本页按持久化值纠正整组 UI。回刷期间禁止回写，避免申请权限
+        // 弹框回来时把刚读出来的值又按旧界面状态覆盖回去。
+        refreshing = true;
+        if (lockBox != null) {
             lockLinking = true;
             lockModeLinking = true;
             setCheckedQuiet(lockBox, ChatConfig.lockVoice());
@@ -123,9 +130,18 @@ public class ChatSettingActivity extends AppCompatActivity {
             lockLinking = false;
             lockModeLinking = false;
         }
+        refreshing = false;
         // 从系统设置页（通知 / 全屏通知 / 电池优化 / 自启动）返回时刷新一遍状态说明
         updateLockMode();
         updateLockHint();
+    }
+
+    /** TV 遥控器输入完直接按返回、手机输入框还没失焦就退出：兜底提交一次，改动绝不丢 */
+    @Override
+    protected void onPause() {
+        commitServer();
+        persistAll();
+        super.onPause();
     }
 
     private View buildUI() {
@@ -150,7 +166,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         root.addView(title, titleLp);
 
         TextView tip = new TextView(this);
-        tip.setText("服务器、昵称、频道、消息通知、提示音及其音源选择、自动播放语音及其全屏观影例外都集中在此设置。「频道管理」里可按频道或全部清理记录与附件，页面底部也有「清除交流模块缓存」。对话记录与附件仅存本机，不参与局域网 / WebDAV 同步。");
+        tip.setText("本页所有开关与输入改动即时生效，无需保存。服务器、昵称、频道、消息通知、提示音及其音源选择、自动播放语音及其全屏观影例外都集中在此设置。「频道管理」里可按频道或全部清理记录与附件，页面底部也有「清除交流模块缓存」。对话记录与附件仅存本机，不参与任何同步；服务器地址与频道设置只在「设置分享码 / 局域网推送」里传递，不参与网盘双向同步，每台设备可只保留自己要接收的频道。");
         tip.setTextColor(0xFFAAAAAA);
         tip.setTextSize(tv ? 15 : 13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-2, -2);
@@ -159,17 +175,15 @@ public class ChatSettingActivity extends AppCompatActivity {
 
         addSection(root, "服务器设置");
         serverEdit = addField(root, "交流服务器", ChatConfig.server(), "如 https://jl.169876.us.kg");
-        // 录入后直接校验并回填：用户贴了完整地址、带 /ws 路径、甚至粘了两层协议头，
-        // 失焦时统一归一化成一层协议的正确地址写回输入框，避免保存后再被拼成 https://https://…
-        serverEdit.setOnFocusChangeListener((v, hasFocus) -> {
-            if (hasFocus) return;
-            String fixed = ChatConfig.normalizeServer(serverEdit.getText().toString());
-            if (!fixed.isEmpty() && !fixed.equals(serverEdit.getText().toString())) serverEdit.setText(fixed);
-        });
+        // 录入后即校验、归一化并落盘：用户贴了完整地址、带 /ws 路径、甚至粘了两层协议头，
+        // 失焦时统一归一化成一层协议写回输入框，绝不会再拼成 https://https://…；
+        // 只有地址真变了才重连，避免每敲一个字符就把聊天连接断一次。
+        serverEdit.setOnFocusChangeListener((v, hasFocus) -> { if (!hasFocus) commitServer(); });
         addHint(root, "三个平替域名 jl.169876.us.kg / jl.12356.cool / jl.169876.xyz 是同一台服务器；APP 启动会在后台各测一次响应速度，自动用最快的那个，某个不通也会自动换。填域名或带 http://、https:// 的完整地址都行，协议会自动识别；设置页只按录入内容校验，不会替你改成别的域名。");
 
         addSection(root, "昵称设置");
         nickEdit = addField(root, "昵称", ChatConfig.nick(), "用于消息显示的昵称");
+        nickEdit.setOnFocusChangeListener((v, hasFocus) -> { if (!hasFocus) persistAll(); });
 
         addSection(root, "频道设置");
         channelView = new TextView(this);
@@ -192,7 +206,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         // 「滋」那声启麦音的音量单独可调（马先生 2026-12-04：默认 50%，太响可再往下调）
         pendingSepVolume = ChatConfig.sepVolume();
         sepVolBtn = addButton(root, sepVolumeLabel(), v -> chooseSepVolume());
-        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「一声光」（0.33 秒，原来两声「咣咣」已按您的要求改成一声），备选「奶声猫叫」（0.38 秒）。选中后可直接试听，保存后生效；此选择参与局域网 / WebDAV 同步。一条新消息只出一声：「光」给文字 / 图片消息，也给没开自动播放的语音消息；开了自动播放的语音消息改响下面那声「滋」（建伍启麦音），不再「光」完又「滋」。关掉上面的总开关后，「光」这路全都不响。「间隔提示音音量大小」只管「滋」这一声，默认 50%（原来的一半），可调到 0% 静音或 100% 恢复原音量；它只在本机生效，不参与同步。");
+        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「一声光」（0.33 秒，原来两声「咣咣」已按您的要求改成一声），备选「奶声猫叫」（0.38 秒）。选中即生效并可直接试听；此选择参与局域网 / WebDAV 同步。一条新消息只出一声：「光」给文字 / 图片消息，也给没开自动播放的语音消息；开了自动播放的语音消息改响下面那声「滋」（建伍启麦音），不再「光」完又「滋」。关掉上面的总开关后，「光」这路全都不响。「间隔提示音音量大小」只管「滋」这一声，默认 50%（原来的一半），可调到 0% 静音或 100% 恢复原音量；它只在本机生效，不参与同步。");
         muteFullBox = addCheck(root, "全屏播放时新消息静音", ChatConfig.muteFullscreen());
         overlayBox = addCheck(root, "播放时显示交流浮层", ChatConfig.overlayOnPlay());
         addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。「全屏播放时新消息静音」只静提示音，不管通知横幅 / 浮层 / 未读角标，也不决定语音消息要不要自动播放（那由下面「自动播放语音消息」单独控制），两者互不影响。");
@@ -202,16 +216,19 @@ public class ChatSettingActivity extends AppCompatActivity {
         noVoiceFullBox = addCheck(root, "全屏观影时不自动播放语音消息", ChatConfig.noAutoVoiceFullscreen());
         voiceHint = addHint(root, "");
         addButton(root, "试听「滋」一声（按上面选的音量）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep(pendingSepVolume));
-        addHint(root, "自动播放的语音消息会先响一声短促的「启麦音」，然后直接播语音；连续播放时它就是两条语音之间的分隔，像对讲机换人说话。这声音取自真实对讲机「FS1200（建伍）」启麦音效（约 0.11 秒），不再是合成的纯音「滴」，在电视上也不刺耳。手动点开的语音不响。「光」与这一声「滋」二选一：语音消息开了自动播放就只出「滋」，没开自动播放（以及文字 / 图片消息）就只出「光」，一条消息绝不叠两声；连续语音之间也是这一声「滋」在分隔。音量在「消息通知设置」里的「间隔提示音音量大小」调整，默认 50%，选中即可回来试听；此音与其音量都不参与同步。");
+        addHint(root, "自动播放的语音消息会先响一声短促的「启麦音」，然后直接播语音；连续播放时它就是两条语音之间的分隔，像对讲机换人说话。这声音取自真实对讲机「FS1200（建伍）」启麦音效（约 0.11 秒），不再是合成的纯音「滴」，在电视上也不刺耳。手动点开的语音不响。「光」与这一声「滋」二选一：语音消息开了自动播放就只出「滋」，没开自动播放（以及文字 / 图片消息）就只出「光」，一条消息绝不叠两声；连续语音之间也是这一声「滋」在分隔。音量在「消息通知设置」里的「间隔提示音音量大小」调整，默认 50%，选中即可回来试听；此音与其音量都不参与同步。别人发来的语音没播过时气泡是亮蓝色、小喇叭纯白，播完自动变回原来的深蓝；中途停止或下载失败会保持亮蓝，提醒接着听。自己发的语音不标未听，升级前的老消息也默认算已听完。");
         // 两级开关不是并列关系：总开关关时例外项无意义，置灰并明确说明，避免用户以为勾了就生效。
         // 另外「锁屏语音键」依赖这个总开关：关掉它就必须连带关闭锁屏键，否则功能会静默失效。
         autoVoiceBox.setOnCheckedChangeListener((button, checked) -> {
             updateVoiceHint();
-            if (lockLinking || lockBox == null) return;
+            persistAll(); // TV 端同样要落盘：下面 lockBox 为 null 时不能提前 return 掉
+            if (lockLinking || lockBox == null) { updateLockMode(); updateLockHint(); return; }
             if (!checked && lockBox.isChecked()) {
                 lockLinking = true;
                 lockBox.setChecked(false);
                 lockLinking = false;
+                persistAll(); // 联动关掉的锁屏键也要即时落盘
+                ChatLockService.sync(this);
                 Toast.makeText(this, "已同时关闭「锁屏界面显示语音键」", Toast.LENGTH_SHORT).show();
             }
             updateLockMode();
@@ -251,31 +268,28 @@ public class ChatSettingActivity extends AppCompatActivity {
         addSection(root, "未读提醒");
         badgeBox = addCheck(root, "首页交流图标显示未读提醒", ChatConfig.badgeEnabled());
 
+        // 没有自定义联动的开关统一挂「即时落盘」；只有需要立刻对齐运行状态的项才补副作用，
+        // 自动播放总开关与锁屏那一组在各自的 listener 里落盘。手机 / TV 两端都走这一套。
+        bindCheck(notifyBox, null);
+        bindCheck(toneBox, null);
+        bindCheck(muteFullBox, null);
+        bindCheck(overlayBox, null);
+        bindCheck(noVoiceFullBox, null);
+        bindCheck(badgeBox, () -> ChatEvent.unread());
+        bindCheck(mediaCardBox, () -> ChatMediaCard.get().sync());
+
         addSection(root, "本机缓存");
         addButton(root, "清除交流模块缓存", v -> confirmClearCache());
         addHint(root, "清空全部频道在本机的对话记录、语音 / 图片 / 附件缓存和首页未读角标，等价于「频道管理 → 全部清理」。只想清某一个频道，请用「频道管理 → 按频道清理记录及附件」。服务器地址、昵称、频道、各项开关与同步设置都会保留，服务端和其它设备上的消息也不受影响。本机清掉的记录无法恢复，但服务端仍在暂存期内的消息，下次进入交流页或重连时会自动补回。");
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(-1, -2);
-        actLp.topMargin = dp(20);
-        root.addView(actions, actLp);
-
-        Button save = new Button(this);
-        save.setText("保存");
-        save.setOnClickListener(v -> save());
-        actions.addView(save, new LinearLayout.LayoutParams(-2, -2, 1));
-
-        Button cancel = new Button(this);
-        cancel.setText("返回");
-        cancel.setOnClickListener(v -> finish());
-        actions.addView(cancel, new LinearLayout.LayoutParams(-2, -2, 1));
-
-        if (tv) setupTvFocus(save, cancel);
+        // 改动即时生效，底部「保存 / 返回」两个按钮已去掉（马先生 2026-12-04）。
+        // TV 端焦点链只串页面里真实存在的输入项，链尾回到链首闭环，不再一路拨到最底。
+        if (tv) setupTvFocus();
         if (!tv) applyInsets(root, pad);
         updateVoiceHint(); // 放在焦点链建好之后，让置灰项同时退出 TV 遥控器焦点
         updateLockMode();
         updateLockHint();
+        uiReady = true;
         return scroll;
     }
 
@@ -315,12 +329,12 @@ public class ChatSettingActivity extends AppCompatActivity {
         }
     }
 
-    /** 副选项：打开时把「锁屏会明文显示消息内容」讲清楚，不需要额外权限，保存后生效 */
+    /** 副选项：打开时把「锁屏会明文显示消息内容」讲清楚，不需要额外权限，即时生效 */
     private void onLockMsgToggle(boolean checked) {
         if (lockLinking) return;
-        lockTouched = true;
+        persistAll();
         if (checked) Toast.makeText(this,
-                "锁屏上会直接显示所选频道的消息内容，点亮屏幕的人都能看到；保存后生效",
+                "锁屏上会直接显示所选频道的消息内容，点亮屏幕的人都能看到；已即时生效",
                 Toast.LENGTH_LONG).show();
         updateLockMode();
         updateLockHint();
@@ -329,19 +343,21 @@ public class ChatSettingActivity extends AppCompatActivity {
     /** 常驻服务是开机自启的前提：关掉它就必须连带关掉开机自启，别留个永远不生效的开关 */
     private void onLockFgToggle(boolean checked) {
         if (lockModeLinking) { updateLockMode(); return; }
-        lockTouched = true;
+        persistAll();
         if (!checked && lockBootBox.isChecked()) {
             lockModeLinking = true;
             lockBootBox.setChecked(false);
             lockModeLinking = false;
+            persistAll(); // 联动关掉的开机自启也要即时落盘
             Toast.makeText(this, "开机自动启动需常驻服务，已同时关闭", Toast.LENGTH_SHORT).show();
         }
+        ChatLockService.sync(this); // 常驻服务开关直接影响前台服务，必须立刻对齐
         updateLockMode();
     }
 
     private void onLockBootToggle(boolean checked) {
         if (lockModeLinking) return;
-        lockTouched = true;
+        persistAll();
         if (checked) Toast.makeText(this,
                 "还需要在系统设置里允许本应用自启动 / 后台运行，否则部分机型重启后仍不会生效", Toast.LENGTH_LONG).show();
         updateLockMode();
@@ -350,13 +366,14 @@ public class ChatSettingActivity extends AppCompatActivity {
     /**
      * 打开「锁屏界面显示语音键」时的强制联动：用户要求「要打开此选项，系统提示必须打开任何状态下的
      * 自动语音播报，用户同意则自动勾选」。这里在勾选瞬间弹确认：同意才把总开关一并勾上、锁屏键留在开；
-     * 取消 / 返回都把锁屏键弹回去。权限也在这一刻申请，避免保存完才发现锁屏页弹不出来。
+     * 取消 / 返回都把锁屏键弹回去。权限也在这一刻申请，避免开启后才发现锁屏页弹不出来。
+     * 开关即时落盘：弹确认期间本机已按勾选值生效，取消则由 revertLockBox 回写关闭。
      */
     private void onLockVoiceToggle(boolean checked) {
         if (lockLinking) { updateLockMode(); updateLockHint(); return; }
-        lockTouched = true;
+        persistAll();
         updateLockMode();
-        if (!checked) { updateLockHint(); return; }
+        if (!checked) { updateLockHint(); ChatLockService.sync(this); return; }
         if (!autoVoiceBox.isChecked()) {
             new AlertDialog.Builder(this)
                     .setTitle("需要先开启自动语音播报")
@@ -365,6 +382,8 @@ public class ChatSettingActivity extends AppCompatActivity {
                         lockLinking = true;
                         autoVoiceBox.setChecked(true);
                         lockLinking = false;
+                        persistAll(); // 联动勾上的自动播放也要即时落盘
+                        ChatLockService.sync(this);
                         updateVoiceHint();
                         updateLockHint();
                         requestLockPermissions();
@@ -375,6 +394,7 @@ public class ChatSettingActivity extends AppCompatActivity {
             return;
         }
         updateLockHint();
+        ChatLockService.sync(this);
         requestLockPermissions();
     }
 
@@ -384,6 +404,8 @@ public class ChatSettingActivity extends AppCompatActivity {
         lockLinking = true;
         lockBox.setChecked(false);
         lockLinking = false;
+        persistAll(); // 回写关闭状态，别留下一个「看着关了、配置还是开」的幽灵开关
+        ChatLockService.sync(this);
         updateLockHint();
     }
 
@@ -391,10 +413,10 @@ public class ChatSettingActivity extends AppCompatActivity {
     private void updateLockHint() {
         if (lockHint == null || lockBox == null) return;
         if (!lockBox.isChecked()) {
-            lockHint.setText("状态：未开启。默认只在 APP 运行期间监听亮屏，不常驻后台、不开机自启；需要录音、通知、全屏通知等权限，点下方按钮可逐项检查。开关只在本机生效，不参与同步，点「保存」后生效。");
+            lockHint.setText("状态：未开启。默认只在 APP 运行期间监听亮屏，不常驻后台、不开机自启；需要录音、通知、全屏通知等权限，点下方按钮可逐项检查。开关只在本机生效，不参与同步，改动即时生效。");
             return;
         }
-        StringBuilder sb = new StringBuilder("状态：已勾选（点「保存」后生效）。");
+        StringBuilder sb = new StringBuilder("状态：已开启（改动即时生效）。");
         boolean clean = true;
         if (!autoVoiceBox.isChecked()) { sb.append("缺「自动播放语音消息（任何状态下）」，锁屏页不会显示。"); clean = false; }
         if (!lockRecordOk()) { sb.append("缺录音权限。"); clean = false; }
@@ -598,10 +620,12 @@ public class ChatSettingActivity extends AppCompatActivity {
     private void rebuildTvFocus() {
         List<View> chain = new ArrayList<>();
         for (View v : focusables) if (v.isFocusable()) chain.add(v);
-        for (int i = 0; i < chain.size(); i++) {
+        int n = chain.size();
+        if (n == 0) return;
+        for (int i = 0; i < n; i++) {
             View v = chain.get(i);
-            v.setNextFocusUpId(i > 0 ? chain.get(i - 1).getId() : v.getId());
-            v.setNextFocusDownId(i < chain.size() - 1 ? chain.get(i + 1).getId() : v.getId());
+            v.setNextFocusUpId(chain.get(i > 0 ? i - 1 : n - 1).getId());
+            v.setNextFocusDownId(chain.get((i + 1) % n).getId());
         }
     }
 
@@ -617,21 +641,19 @@ public class ChatSettingActivity extends AppCompatActivity {
         return c;
     }
 
-    /** TV 遥控器：把全部输入项与按钮串成一条上下焦点链 */
-    private void setupTvFocus(Button save, Button cancel) {
-        save.setId(View.generateViewId());
-        cancel.setId(View.generateViewId());
-        focusables.add(save);
-        focusables.add(cancel);
+    /** TV 遥控器：把全部输入项串成一条上下闭环的焦点链（去掉保存按钮后链尾回到链首） */
+    private void setupTvFocus() {
         for (View v : focusables) {
             v.setFocusable(true);
             v.setFocusableInTouchMode(true);
             v.setBackgroundResource(R.drawable.selector_chat_focus);
         }
-        for (int i = 0; i < focusables.size(); i++) {
+        int n = focusables.size();
+        if (n == 0) return;
+        for (int i = 0; i < n; i++) {
             View v = focusables.get(i);
-            if (i > 0) v.setNextFocusUpId(focusables.get(i - 1).getId());
-            if (i < focusables.size() - 1) v.setNextFocusDownId(focusables.get(i + 1).getId());
+            v.setNextFocusUpId(focusables.get(i > 0 ? i - 1 : n - 1).getId());
+            v.setNextFocusDownId(focusables.get((i + 1) % n).getId());
         }
         focusables.get(0).post(() -> focusables.get(0).requestFocus());
     }
@@ -647,20 +669,15 @@ public class ChatSettingActivity extends AppCompatActivity {
         ViewCompat.requestApplyInsets(root);
     }
 
-    private void save() {
+    /**
+     * 本页所有改动即时落盘：任何开关 / 输入变化都调一次，纯写 Prefers，不做重连等重活。
+     * 副作用（重连、起停锁屏服务、对齐卡片、刷角标）只在对应项变化时单独触发，
+     * 否则用户每拨一下开关都会把聊天连接断一次。手机 / TV 两端共用。
+     */
+    private void persistAll() {
+        if (!uiReady || refreshing) return;
         String n = nickEdit.getText().toString().trim();
         if (!n.isEmpty()) ChatConfig.nick(n);
-        String s = serverEdit.getText().toString().trim();
-        // 保存时再校验一次并回填归一化后的正确地址：非法值不落盘（沿用原值），合法值写回输入框，
-        // 保证「输入框里显示的」与「后台实际连的」是同一个地址，不会再拼出重复协议头。
-        String fixed = ChatConfig.normalizeServer(s);
-        if (fixed.isEmpty()) {
-            serverEdit.setText(ChatConfig.server());
-            Toast.makeText(this, "服务器地址不合法，已恢复原值", Toast.LENGTH_SHORT).show();
-        } else {
-            if (!fixed.equals(s)) serverEdit.setText(fixed);
-            ChatConfig.server(fixed);
-        }
         ChatConfig.overlayOnPlay(overlayBox.isChecked());
         ChatConfig.notifyOnPlay(notifyBox.isChecked());
         ChatConfig.autoPlayVoice(autoVoiceBox.isChecked());
@@ -670,24 +687,44 @@ public class ChatSettingActivity extends AppCompatActivity {
         ChatConfig.sepVolume(pendingSepVolume);
         ChatConfig.muteFullscreen(muteFullBox.isChecked());
         ChatConfig.badgeEnabled(badgeBox.isChecked());
-        // 锁屏语音键一组：先落盘，再按新值对齐运行状态（关 / 仅 APP 运行期间 / 常驻 + 开机自启）。
-        // TV 端 lockBox 为 null，sync() 内部还会再判一次 Util.isMobile()，盒子上绝不会起服务。
+        // 锁屏语音键一组：仅手机端有；TV 端 lockBox 为 null，整段跳过。
         if (lockBox != null) {
             ChatConfig.lockVoice(lockBox.isChecked());
             ChatConfig.showLockMessage(lockMsgBox.isChecked());
             ChatConfig.lockForeground(lockFgBox.isChecked());
             ChatConfig.lockBoot(lockBootBox.isChecked());
         }
-        // 媒体卡片独立一路：落盘后立刻对齐卡片（关闭就撤通知并释放 MediaSession）
-        if (mediaCardBox != null) {
-            ChatConfig.mediaCard(mediaCardBox.isChecked());
-            ChatMediaCard.get().sync();
+        if (mediaCardBox != null) ChatConfig.mediaCard(mediaCardBox.isChecked());
+    }
+
+    /** 服务器地址：失焦 / 退出页面时校验归一化并落盘；真变了才重连 */
+    private void commitServer() {
+        if (!uiReady || refreshing) return;
+        String raw = serverEdit.getText().toString().trim();
+        String fixed = ChatConfig.normalizeServer(raw);
+        if (fixed.isEmpty()) {
+            // 非法值不落盘（沿用原值），输入框直接回填当前生效地址
+            if (!raw.isEmpty()) {
+                serverEdit.setText(ChatConfig.server());
+                Toast.makeText(this, "服务器地址不合法，已恢复原值", Toast.LENGTH_SHORT).show();
+            }
+            return;
         }
-        ChatClient.get().restart();
-        ChatEvent.unread();
-        ChatLockService.sync(this);
-        Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
-        finish();
+        if (!fixed.equals(raw)) serverEdit.setText(fixed);
+        if (!fixed.equals(ChatConfig.server())) {
+            ChatConfig.server(fixed);
+            ChatClient.get().restart();
+        }
+    }
+
+    /** 没有自定义联动的开关统一挂「即时落盘」，需要对齐运行状态的再补一个副作用 */
+    private void bindCheck(CheckBox box, Runnable after) {
+        if (box == null) return;
+        box.setOnCheckedChangeListener((button, checked) -> {
+            if (refreshing) return;
+            persistAll();
+            if (after != null) after.run();
+        });
     }
 
     private String toneLabel() {
@@ -699,7 +736,7 @@ public class ChatSettingActivity extends AppCompatActivity {
                 + (pendingSepVolume == 0 ? "（静音）" : "") + "（点击调整，默认 50%）";
     }
 
-    /** 「滋」间隔提示音音量单选：选中即按该音量试听一声，保存才落地；本机独有，不参与同步 */
+    /** 「滋」间隔提示音音量单选：选中即按该音量试听一声并即时落地；本机独有，不参与同步 */
     private void chooseSepVolume() {
         final int[] values = {0, 25, 50, 75, 100};
         String[] labels = new String[values.length];
@@ -715,6 +752,7 @@ public class ChatSettingActivity extends AppCompatActivity {
                 .setTitle("间隔提示音音量大小")
                 .setSingleChoiceItems(labels, current, (d, which) -> {
                     pendingSepVolume = values[which];
+                    persistAll();
                     sepVolBtn.setText(sepVolumeLabel());
                     com.fongmi.android.tv.utils.Notify.playVoiceSep(pendingSepVolume);
                     d.dismiss();
@@ -723,7 +761,7 @@ public class ChatSettingActivity extends AppCompatActivity {
                 .show();
     }
 
-    /** 提示音音源单选：选中即试听，保存才落地；返回不保存时不会改动现有设置 */
+    /** 提示音音源单选：选中即试听并即时落地，改动即时生效 */
     private void chooseTone() {
         String[] labels = {"一声光（默认）", "奶声猫叫（备选）"};
         String[] values = {ChatConfig.TONE_GUANGGUANG, ChatConfig.TONE_MEOW};
@@ -732,6 +770,7 @@ public class ChatSettingActivity extends AppCompatActivity {
                 .setTitle("新消息提示音")
                 .setSingleChoiceItems(labels, current, (d, which) -> {
                     pendingTone = values[which];
+                    persistAll();
                     tonePickBtn.setText(toneLabel());
                     com.fongmi.android.tv.utils.Notify.playChatTone(pendingTone);
                     d.dismiss();

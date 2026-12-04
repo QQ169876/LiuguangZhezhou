@@ -2,6 +2,7 @@ package com.fongmi.android.tv.chat;
 
 import com.github.catvod.utils.Prefers;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -16,7 +17,7 @@ import java.util.Locale;
  *
  * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」「输入框语音/文字模式」
  * 「锁屏语音键开关」「后台常驻服务开关」「开机自动启动开关」「锁屏显示消息开关」「锁屏新消息信号」「锁屏媒体卡片开关」
- * 「间隔提示音音量」「服务器迁移标记与测速入口下标」以外的设置
+ * 「间隔提示音音量」「服务器迁移标记与测速入口下标」「未播语音标记」以外的设置
  * （服务器/已加入频道列表/浮层/消息通知/提示音开关/提示音音源选择/全屏播放静音/自动播放语音/全屏观影不自动播放语音/未读提醒开关）
  * 都存在 Prefers。局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat），
  * WebDAV 同步走全量 Prefers；两条路径都不带昵称 —— 昵称是每台设备自己的身份，同步过去会多台顶同一个名字、
@@ -93,6 +94,12 @@ public class ChatConfig {
     private static final String KEY_SEP_VOLUME = "chat_sep_volume";
     /** 间隔提示音的基准电平：100% 时用这个值，50% 正好是原来的一半（约 -6dB），0% 直接不响 */
     public static final float SEP_VOLUME_BASE = 0.85f;
+    /** 未播放的语音消息 id（只记别人发来、本机还没播完的）：气泡用亮一档的蓝区分。
+     *  本机独有，不参与任何同步；只存未播的，历史 / 老版本消息默认算已听，升级后不会满屏变色。 */
+    private static final String KEY_VOICE_UNPLAYED = "chat_voice_unplayed";
+    private static final int MAX_VOICE_UNPLAYED = 500;
+    private static final LinkedHashSet<String> VOICE_UNPLAYED = new LinkedHashSet<>();
+    private static boolean voiceUnplayedLoaded;
 
     public static String pepper() {
         return PEPPER;
@@ -461,6 +468,91 @@ public class ChatConfig {
         Prefers.put(KEY_MEDIA_CARD, value);
     }
 
+    // ---------- 语音「未播放」状态（本机独有，不参与任何同步） ----------
+
+    /**
+     * 未播语音只记「别人发来、本机还没播完」的 id：
+     * ① 升级前的老消息与重连补拉的历史都不打标，默认沿用原来的深蓝（已听完），不会一升级满屏变色；
+     * ② 自己发的语音不打标，跟微信一样不给自己挂未听提示；
+     * ③ 只有播完（MediaPlayer onCompletion）才移除，中途停止 / 下载失败仍保持未播色，提醒接着听；
+     * ④ 集合里只装没听过的，通常就几条，最多留 500 条，满了丢最早的。
+     * 每台设备各自听没听过，绝不跨设备传播，故归入 isLocalOnlyKey。
+     */
+    private static synchronized LinkedHashSet<String> voiceUnplayed() {
+        if (!voiceUnplayedLoaded) {
+            voiceUnplayedLoaded = true;
+            try {
+                JSONArray a = new JSONArray(Prefers.getString(KEY_VOICE_UNPLAYED, "[]"));
+                for (int i = 0; i < a.length(); i++) {
+                    String id = a.optString(i, "");
+                    if (!id.isEmpty()) VOICE_UNPLAYED.add(id);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return VOICE_UNPLAYED;
+    }
+
+    /** 键带上频道：按频道清理时只删该频道的标记，不连累别的频道 */
+    private static String voiceKey(String channel, String id) {
+        return (channel == null ? "" : channel) + "\u0001" + id;
+    }
+
+    public static synchronized boolean isVoiceUnplayed(String channel, String id) {
+        return id != null && !id.isEmpty() && voiceUnplayed().contains(voiceKey(channel, id));
+    }
+
+    public static synchronized void markVoiceUnplayed(String channel, String id) {
+        if (id == null || id.isEmpty()) return;
+        LinkedHashSet<String> s = voiceUnplayed();
+        if (!s.add(voiceKey(channel, id))) return;
+        while (s.size() > MAX_VOICE_UNPLAYED) {
+            Iterator<String> it = s.iterator();
+            it.next();
+            it.remove();
+        }
+        saveVoiceUnplayed();
+    }
+
+    public static synchronized void markVoicePlayed(String channel, String id) {
+        if (id == null || id.isEmpty()) return;
+        LinkedHashSet<String> s = voiceUnplayed();
+        if (!s.remove(voiceKey(channel, id))) {
+            // 兜底：个别老消息 / 卡片播放路径拿不到频道名时，按 id 后缀再找一次，
+            // 别让气泡永远停在未播色（找不到就说明本来就标成已听，直接返回）。
+            String suffix = "\u0001" + id;
+            String found = null;
+            for (String k : s) if (k.endsWith(suffix)) { found = k; break; }
+            if (found == null) return;
+            s.remove(found);
+        }
+        saveVoiceUnplayed();
+        ChatEvent.voiceState(id); // 让开着的交流页只重绘这一条气泡
+    }
+
+    /** 全部清理：集合清空 = 全部按已听处理，最安全，不会反把已听的标成未听 */
+    public static synchronized void clearVoiceUnplayed() {
+        voiceUnplayed().clear();
+        saveVoiceUnplayed();
+    }
+
+    /** 按频道清理：只删这个频道的未播标记，其它频道该提醒的继续提醒 */
+    public static synchronized void clearVoiceUnplayed(String channel) {
+        String prefix = (channel == null ? "" : channel) + "\u0001";
+        Iterator<String> it = voiceUnplayed().iterator();
+        boolean changed = false;
+        while (it.hasNext()) {
+            if (it.next().startsWith(prefix)) { it.remove(); changed = true; }
+        }
+        if (changed) saveVoiceUnplayed();
+    }
+
+    private static void saveVoiceUnplayed() {
+        JSONArray a = new JSONArray();
+        for (String id : VOICE_UNPLAYED) a.put(id);
+        Prefers.put(KEY_VOICE_UNPLAYED, a.toString());
+    }
+
     /**
      * 本机独有的十类键，绝不参与任何跨设备同步（局域网推送 / WebDAV / 本地备份还原）：
      * ① chat_device 设备唯一 ID：每台设备各自生成，同步了会多台共用同一身份（消息归属串号）；
@@ -488,6 +580,8 @@ public class ChatConfig {
      *    「最快」硬套到另一台网络完全不同的设备上，反而更慢。服务器地址本身 chat_server 仍照常同步。
      * ⑬ chat_sep_volume「滋」间隔提示音音量：手机与 TV 扬声器 / 功放差异大，每台设备各自的听感偏好，
      *    同步过去等于把一台的音量硬套到另一台。
+     * ⑭ chat_voice_unplayed 未播语音标记：每台设备各自听没听过，同步过去等于替别的设备擅自把
+     *    它还没听的语音标成已听（或反过来），气泡颜色全乱。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
@@ -497,7 +591,7 @@ public class ChatConfig {
                 || KEY_LOCK_BOOT.equals(key) || KEY_LOCK_SHOW_MESSAGE.equals(key)
                 || KEY_LOCK_UNREAD.equals(key) || KEY_MEDIA_CARD.equals(key)
                 || KEY_SERVER_MIGRATED.equals(key) || KEY_SERVER_INDEX.equals(key)
-                || KEY_SEP_VOLUME.equals(key);
+                || KEY_SEP_VOLUME.equals(key) || KEY_VOICE_UNPLAYED.equals(key);
     }
 
     /**
@@ -506,6 +600,25 @@ public class ChatConfig {
      * 所以旧版同步包 / 设置分享码 / 局域网推送里带进来的旧键一律不收；本机升级迁移单独走
      * migrateNoAutoVoiceFullscreen()，不依赖外部输入。
      */
+    /**
+     * 不参与 WebDAV 双向同步、但允许「设置分享码 / 局域网推送交流设置」两条主动路径携带的键
+     * （马先生 2026-12-04）：chat_server 服务器地址、chat_channel 当前频道、chat_channels 已加入频道列表。
+     *
+     * 为什么不能跟着网盘自动同步：有的设备只需要接收个别频道，各自连的服务器也可能不同；
+     * 双向同步会把一整份频道列表和服务器地址硬推给每台设备，等于替别的设备擅自决定它订阅谁、
+     * 连哪台服务器。改成只有用户明确按了「分享 / 推送」才传过去，收的一方也是明确动作，
+     * 其余时刻每台设备各留各的。chat_channel 本来就在 isLocalOnlyKey 里，这里一并列出，
+     * 保证云端旧包里残留的这几个键在合并 / 覆盖清库 / 整份替换时都不会被写回本机。
+     *
+     * 注意：这里刻意不放进 isLocalOnlyKey —— 那条会被 applySyncPrefers 用来挡落地，
+     * 一旦挡掉，设置分享码和局域网推送就带不过来了。WebDavData.syncExcluded 据此排除，
+     * 只在 WebDAV 上传 / 合并 / 覆盖清库 / 整份替换 / applyPrefers 这几处生效；
+     * 本地备份恢复（Backup.restore）是用户自己的主动恢复动作，仍可带回服务器与频道。
+     */
+    public static boolean isSyncExcludedKey(String key) {
+        return KEY_SERVER.equals(key) || KEY_CHANNEL.equals(key) || KEY_CHANNELS.equals(key);
+    }
+
     public static boolean isDeprecatedChatKey(String key) {
         return KEY_LEGACY_AUTO_VOICE_FULLSCREEN.equals(key);
     }
@@ -518,7 +631,10 @@ public class ChatConfig {
      * 都是本机独有，本方法按白名单构建，天生不会带出去，任何情况下都不进同步包。
      * KEY_CHANNEL 仍带出，但只作「新设备初始频道」：接收端已经选过频道时一律不采纳
      * （见 applySyncPrefers），保证已有设备永远保持自己最后所在频道。
-     * 局域网推送与后面的「设置分享码」共用这一份。
+     * 局域网推送与后面的「设置分享码」共用这一份 —— 这是服务器地址 / 频道列表唯一会被
+     * 传到别的设备的路径（马先生 2026-12-04：可以分享和局域网送，但不要参与网盘双向同步，
+     * 有的设备只需要接收个别频道）。WebDAV 双向同步由 isSyncExcludedKey 单独排除，见
+     * WebDavData.syncExcluded，不会走这一份白名单。
      */
     public static String syncPrefersJson() {
         JSONObject object = new JSONObject();
@@ -542,9 +658,10 @@ public class ChatConfig {
     /**
      * 「交流设置」专项同步落地：只认 chat_ 前缀、且非本机独有的键，按原始类型写回。
      * 哪怕对端是老版本、或分享码里被人塞了 chat_nick，也一律不收，保证昵称永远留在本机。
-     * chat_channel 特殊：本机已经选过频道时一律不覆盖（否则局域网推送 / 设置分享码 /
-     * WebDAV 同步会把刚切好的频道顶回云端旧值）；只有本机从未选过频道时，才把对方
-     * 带来的频道当初始频道收下 —— 这样「设置分享码」仍能给新设备带一个可直接用的频道。
+     * chat_channel 特殊：本机已经选过频道时一律不覆盖（否则局域网推送 / 设置分享码
+     * 会把刚切好的频道顶回旧值）；只有本机从未选过频道时，才把对方带来的频道当初始
+     * 频道收下 —— 这样「设置分享码」仍能给新设备带一个可直接用的频道。网盘双向同步
+     * 不再带服务器 / 频道，见 isSyncExcludedKey。
      * chat_input_voice_mode 属本机独有，即使对方版本较老、把该键塞进分享码也一律不收。
      */
     public static void applySyncPrefers(String json) {

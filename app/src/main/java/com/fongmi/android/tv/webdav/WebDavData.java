@@ -203,7 +203,9 @@ public class WebDavData {
      * 新版 chat_no_auto_voice_fullscreen true=全屏不自动播），由 ChatConfig.isDeprecatedChatKey 归到此类：
      * WebDAV 全量 Prefers / 局域网 Backup 合并包 / 本地备份恢复这几条不走 applySyncPrefers 的路径
      * 一律不传不收，否则同一个 true 会被新旧版本读成完全相反的行为。本机升级迁移单独读旧值，不依赖外部输入。
-     * 其余 chat_* 交流设置（服务器/已加入频道列表/各功能开关）随 WebDAV 全量 Prefers 照常同步。
+     * 其余 chat_* 交流设置（各功能开关）随 WebDAV 全量 Prefers 照常同步；
+     * 服务器地址 / 当前频道 / 已加入频道列表三项由 syncExcluded 单独排除，只在
+     * 用户明确「设置分享码 / 局域网推送」时才传（马先生 2026-12-04：有的设备只需要接收个别频道）。
      * 交流的对话记录在独立 chat.db、附件在 cache/chat，都不进 Prefers/Backup，天然不参与同步。
      */
     public static boolean localOnly(String key) {
@@ -211,7 +213,22 @@ public class WebDavData {
         if (com.fongmi.android.tv.chat.ChatConfig.isLocalOnlyKey(key)) return true;
         if (com.fongmi.android.tv.chat.ChatConfig.isDeprecatedChatKey(key)) return true; // 废弃且语义反转的旧键，不传不收
         if (key.startsWith("low_spec")) return true; // 低配置主开关与三个分项都是本机性能设置，绝不参与同步
+        // 无痕模式：纯粹的「这台设备看片不留痕迹」隐私开关，跟着配置同步过去会把别的设备
+        // 也悄悄变成不记播放记录，用户还以为是记录功能坏了（马先生 2026-12-04 小米手机定位）。
+        // 只在本机生效，上传、合并落地、云端覆盖本机清库、备份恢复四条路一并排除。
+        if ("incognito".equals(key)) return true;
         return key.startsWith("webdav_") || key.startsWith("moontv_") || key.startsWith("owner_") || key.startsWith("route") || key.startsWith("mpv_blocked") || key.startsWith("hwdec_") || key.startsWith("debug_");
+    }
+
+    /**
+     * 只排除 WebDAV「那两项同步」（上传 / 下载合并）的交流键：服务器地址、当前频道、已加入频道列表。
+     * 这三样仍允许「设置分享码」和「局域网推送 → 交流设置」两条主动路径携带（走
+     * ChatConfig.syncPrefersJson 白名单 + applySyncPrefers 落地），本方法不拦它们。
+     * 也刻意不并入 localOnly：本地备份恢复 Backup.restore 用 localOnly 过滤，那是用户自己
+     * 的主动恢复动作，理应能把服务器与频道一起还原回来。
+     */
+    public static boolean syncExcluded(String key) {
+        return com.fongmi.android.tv.chat.ChatConfig.isSyncExcludedKey(key);
     }
 
     /**
@@ -235,6 +252,7 @@ public class WebDavData {
         for (Map.Entry<String, ?> entry : prefers.entrySet()) {
             String key = entry.getKey();
             if (localOnly(key)) continue;
+            if (syncExcluded(key)) continue; // 服务器 / 频道不进网盘双向同步，只走分享码与局域网推送
             if (isSourcePref(key)) continue;
             values.put(key, entry.getValue());
         }

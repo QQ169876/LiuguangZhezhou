@@ -170,6 +170,15 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         return items;
     }
 
+    /** 一条语音播完：只重绘这一条气泡，不整表刷新（滚动位置与 TV 遥控器焦点都不动） */
+    public void refreshVoice(String id) {
+        if (id == null) return;
+        for (int i = 0; i < items.size(); i++) {
+            ChatMessage m = items.get(i);
+            if (m != null && id.equals(m.id)) { notifyItemChanged(i); return; }
+        }
+    }
+
     @NonNull
     @Override
     public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -183,8 +192,9 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         String text = m.getPlain();
         boolean mine = isMine(m, text);
         boolean voice = "voice".equals(m.kind);
+        boolean unplayedVoice = voice && ChatConfig.isVoiceUnplayed(m.channel, m.id);
         bindTime(h, pos);
-        applyAlign(h, mine, bubbleColor(m.kind, text, mine), voice);
+        applyAlign(h, mine, bubbleColor(m.kind, text, mine, unplayedVoice), voice);
         // 昵称独立一行，气泡里只放消息正文（马先生 2026-12-02）
         h.nick.setText(nickOf(text, mine));
         String display;
@@ -208,7 +218,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             // 微信式语音条：圆角胶囊里只放「喇叭 + 时长」，气泡宽度随时长增长（72dp 起步，60 秒封顶约 168dp）
             int dur = voiceSeconds(m, text);
             display = dur > 0 ? dur + "\u2033" : "语音";
-            bindVoiceIcon(h, mine);
+            bindVoiceIcon(h, mine, unplayedVoice);
             float density = h.itemView.getResources().getDisplayMetrics().density;
             h.bubble.setMinimumWidth((int) ((72 + Math.min(dur, 60) * 1.6f) * density));
         } else if ("file".equals(m.kind)) {
@@ -331,13 +341,15 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         h.text.setMaxWidth(maxW);
     }
 
-    /** 语音条里的小喇叭：深色气泡上一律染白；自己发的图标在右、对方在左（与微信一致） */
-    private static void bindVoiceIcon(VH h, boolean mine) {
+    /** 语音条里的小喇叭：深色气泡上一律染白；自己发的图标在右、对方在左（与微信一致）。
+     *  没听过的喇叭纯白，已听完压到七成白 —— 颜色之外再给一重提示，色弱 / 远距离也分得清。 */
+    private static void bindVoiceIcon(VH h, boolean mine, boolean unplayed) {
         android.graphics.drawable.Drawable icon = androidx.core.content.ContextCompat.getDrawable(
                 h.itemView.getContext(), R.drawable.ic_chat_voice_bubble);
         if (icon == null) return;
         icon = icon.mutate();
         icon.setColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_ATOP);
+        icon.setAlpha(unplayed ? 255 : 180);
         float density = h.itemView.getResources().getDisplayMetrics().density;
         int s = (int) (18 * density);
         icon.setBounds(0, 0, s, s);
@@ -370,11 +382,13 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     }
 
     /**
-     * 气泡颜色按消息类型区分（马先生 2026-12-02）：左右位置仍表示归属，颜色只表示类型，
+     * 气泡颜色按消息类型区分（马先生 2026-12-02）：左右位置仍表示归属，颜色主要表示类型，
      * 方便在列表里一眼找到「分享配置 / 分享影视 / 分享剧集 / 语音 / 附件」。
-     * 自己发的用同色系亮一档，保留一点归属差异。
+     * 语音再叠一层「已听 / 未播」状态（马先生 2026-12-04）：已听完沿用原来的深蓝，
+     * 没播过的用同色系亮一档的蓝，显眼但不引入新色相，不会和紫 / 橙 / 青 / 玫红那几组撞色，
+     * TV 大屏上靠明度差也一眼分得清。自己发的用同色系亮一档，保留一点归属差异。
      */
-    private static int bubbleColor(String kind, String plain, boolean mine) {
+    private static int bubbleColor(String kind, String plain, boolean mine, boolean unplayed) {
         int base;
         if ("setting".equals(kind)) {
             base = Color.parseColor("#FF6B4A8A");           // 紫：分享配置
@@ -383,7 +397,8 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
                     ? Color.parseColor("#FF2B7A78")          // 青：分享剧集
                     : Color.parseColor("#FF8A5A2B");         // 橙：分享影视
         } else if ("voice".equals(kind)) {
-            base = Color.parseColor("#FF2F5D8A");           // 蓝：语音
+            base = Color.parseColor(unplayed ? "#FF3A8FD0"   // 亮蓝：没播过的语音
+                    : "#FF2F5D8A");                          // 深蓝：已听完的语音（沿用原色）
         } else if ("file".equals(kind)) {
             base = Color.parseColor("#FF8A3F52");           // 玫红：图片/视频/附件
         } else {
