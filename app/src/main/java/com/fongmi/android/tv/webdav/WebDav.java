@@ -215,9 +215,19 @@ public class WebDav {
         throw new IOException("PUT failed (" + code + ")");
     }
 
-    /** 补救写：尽力把上一版内容放回去，失败也只能算了，真正的错误由调用方抛 */
+    /**
+     * 补救写：尽力把上一版内容放回去，失败也只能算了，真正的错误由调用方抛。
+     * ⚠️ 只放**完整**的那份：回读到的旧内容可能是「写了一半的半截 JSON」，放回去等于把损坏
+     * 固化在云端，下次同步又读到它、又报「云端同步文件损坏」、又冷却，一直在原地打转
+     * （2026-12-13 那份 32 万字符的 sync.json 就是这么留下来的）。不完整就宁可让云端
+     * 文件不存在：404 会被当成首次同步，下一轮正常用本机数据整份重建。
+     */
     private static void restore(String url, String previous) {
         if (previous == null) return;
+        if (!WebDavData.isComplete(previous)) {
+            DebugLog.d("Sync", "回读内容不完整，不放回云端（避免把损坏文件固化）");
+            return;
+        }
         try {
             putWithFolder(url, previous);
         } catch (Exception ignored) {

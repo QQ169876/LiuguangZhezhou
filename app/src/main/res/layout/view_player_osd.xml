@@ -26,6 +26,24 @@
         android:layout_marginEnd="@dimen/osd_margin"
         android:orientation="vertical">
 
+        <!-- 全屏观影时左上角的「交流未读」角标：跟首页交流图标上那个红点同源（1 条纯红点 / 2~99 显示条数 / 99+）。
+             只在真的处于全屏、控制条收起、且用户开着未读提醒时由 PlaybackActivity 刷出来，打开交流页清零即消失。 -->
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/chatBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="20dp"
+            android:layout_marginBottom="@dimen/osd_line"
+            android:background="@drawable/bg_chat_badge"
+            android:gravity="center"
+            android:minWidth="20dp"
+            android:paddingLeft="5dp"
+            android:paddingRight="5dp"
+            android:textColor="@color/white"
+            android:textSize="11sp"
+            android:visibility="gone"
+            tools:text="99+"
+            tools:visibility="visible" />
+
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/osdName"
             android:layout_width="wrap_content"

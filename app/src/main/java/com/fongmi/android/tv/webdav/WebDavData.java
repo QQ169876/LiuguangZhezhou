@@ -69,6 +69,12 @@ public class WebDavData {
                 return item;
             }
         }
+        // 整串解不了、也截不出第一个完整对象：多半是 PUT 写到一半断了，文件末尾卡在
+        // 一个没闭合的字符串里（2026-12-13 云端那份 32 万字符的 sync.json 就是这个形态）。
+        // 直接报「损坏」会让同步一直冷却重试，本机有数据也用不上；这里退到最后一个完整的
+        // 字段边界、补齐括号再解，救回截断前的绝大部分数据，尾部那截不要了。
+        WebDavData salvaged = salvage(json);
+        if (salvaged != null) return salvaged;
         // 解析不出来时留一行「形态」线索，方便从网盘日志判断是服务器回了 HTML/登录页、
         // JSON 缺 data 字段、还是带尾巴但截断仍失败。同步文件里有观看记录和收藏，
         // 这里绝不写入任何内容片段、也不写首字符原文，只记长度与类别。
@@ -125,6 +131,72 @@ public class WebDavData {
             }
         }
         return null;
+    }
+
+    /**
+     * 半截 JSON 抢救：从末尾往前退到最后一个完整的字段边界，补齐未闭合的括号再解一次。
+     * 只用于「整串解析失败 + firstObject 也截不出对象」这一种形态——服务器 PUT 写到一半断了，
+     * 文件末尾停在一个没闭合的字符串里，前面绝大部分数据其实是完好的。
+     * 截断一般就在尾部，所以只往前找 4096 字符、最多试 24 个边界，别为一份坏文件拖住同步线程。
+     */
+    private static WebDavData salvage(String json) {
+        int floor = Math.max(0, json.length() - 4096);
+        int tries = 0;
+        for (int i = json.length() - 1; i > floor && tries < 24; i--) {
+            if (json.charAt(i) != ',') continue;
+            tries++;
+            String head = json.substring(0, i);
+            String tail = closing(head);
+            if (tail == null || tail.isEmpty()) continue;
+            WebDavData item = parse(head.concat(tail));
+            if (item == null) continue;
+            DebugLog.d("Sync", "云端同步文件被截断，抢救 " + head.length() + " 字符，丢弃尾部 "
+                    + (json.length() - head.length()) + " 字符后解析成功");
+            return item;
+        }
+        return null;
+    }
+
+    /** 补齐 head 里未闭合的括号；head 自身停在字符串里、或括号不配对时返回 null */
+    private static String closing(String head) {
+        StringBuilder stack = new StringBuilder();
+        boolean inString = false;
+        boolean escape = false;
+        for (int i = 0; i < head.length(); i++) {
+            char c = head.charAt(i);
+            if (inString) {
+                if (escape) escape = false;
+                else if (c == '\\') escape = true;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') inString = true;
+            else if (c == '{' || c == '[') stack.append(c);
+            else if (c == '}' || c == ']') {
+                if (stack.length() == 0) return null;
+                char open = stack.charAt(stack.length() - 1);
+                if ((c == '}' && open != '{') || (c == ']' && open != '[')) return null;
+                stack.deleteCharAt(stack.length() - 1);
+            }
+        }
+        if (inString || stack.length() == 0 || stack.length() > 8) return null;
+        StringBuilder out = new StringBuilder();
+        for (int i = stack.length() - 1; i >= 0; i--) out.append(stack.charAt(i) == '{' ? '}' : ']');
+        return out.toString();
+    }
+
+    /**
+     * 严格判断「这是不是一份完整、没有尾巴的同步文件」。只给 WebDav.restore() 用：
+     * 回读内容不完整时绝不能放回去，否则把半截文件固化在云端，下次同步又读到它、又报损坏、
+     * 又冷却 10 分钟，一直在原地打转。宁可让云端文件不存在，下次同步会当首次同步重新上传。
+     */
+    public static boolean isComplete(String json) {
+        if (json == null) return false;
+        String t = json.trim();
+        if (t.startsWith("\uFEFF")) t = t.substring(1).trim();
+        if (parse(t) == null) return false;
+        String head = firstObject(t);
+        return head != null && head.length() >= t.length();
     }
 
     /**

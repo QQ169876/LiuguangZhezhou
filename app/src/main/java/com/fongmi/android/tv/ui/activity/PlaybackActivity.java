@@ -36,8 +36,11 @@ import androidx.media3.ui.danmaku.DanmakuConfig;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Result;
+import com.fongmi.android.tv.chat.ChatConfig;
+import com.fongmi.android.tv.chat.ChatEvent;
 import com.fongmi.android.tv.databinding.ViewPlayerOsdBinding;
 import com.fongmi.android.tv.playback.PlaybackIntent;
+import com.fongmi.android.tv.playback.vod.VodPlaybackHost;
 import com.fongmi.android.tv.player.PlayerManager;
 import com.fongmi.android.tv.player.ui.PlayerRotate;
 import com.fongmi.android.tv.player.media.PlaySpec;
@@ -55,6 +58,9 @@ import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.net.OkHttp;
 import com.google.common.util.concurrent.ListenableFuture;
+
+import org.greenrobot.eventbus.Subscribe;
+import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -209,6 +215,38 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         boolean progress = style != ScreenSetting.PROGRESS_OFF && playing && duration > 0;
         setOsdProgress(view.mini, style == ScreenSetting.PROGRESS_MINI && progress, position, duration);
         setOsdProgress(view.full, style == ScreenSetting.PROGRESS_FULL && progress, position, duration);
+        updateChatBadge(view);
+    }
+
+    /**
+     * 全屏观影时画面左上角的「交流未读」角标：跟首页交流图标上那个红点同源
+     * （1 条纯红点、2~99 显示条数、超过 99 显示 99+），只作提醒，不要求逐条已读。
+     * 显示条件：真的处于全屏播放 + 控制条收起（手机版控制条拉出来时顶部被返回键/标题占着，照 OSD 剧名让位）
+     * + 用户开着「首页交流图标显示未读提醒」。打开交流页清零、关掉开关、退出全屏后下一次刷新自动收起。
+     * OSD 本来就每秒刷一次，另外 ChatEvent.UNREAD 到达时即时重画，不用等下一秒。
+     * 全屏判定沿用项目统一口径：点播页用 isFullscreenForPlayback()（TV 端是「进了全屏播放」才算），
+     * 直播 / 投屏页退回 Util.isFullscreen()（TV 本来就是全屏看片）。代码全在 main 包，手机 / TV / 兼容版三端通用。
+     */
+    private void updateChatBadge(ViewPlayerOsdBinding view) {
+        try {
+            boolean full = this instanceof VodPlaybackHost
+                    ? ((VodPlaybackHost) this).isFullscreenForPlayback()
+                    : Util.isFullscreen(this);
+            int n = full && !osdNameHidden && ChatConfig.badgeEnabled() ? ChatConfig.unread() : 0;
+            if (n <= 0) {
+                view.chatBadge.setVisibility(View.GONE);
+            } else {
+                view.chatBadge.setVisibility(View.VISIBLE);
+                view.chatBadge.setText(n == 1 ? "" : (n > 99 ? "99+" : String.valueOf(n)));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 交流未读变化（收到新消息 / 打开交流页清零 / 提醒开关改动）：立即重画左上角角标 */
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onChatEvent(ChatEvent event) {
+        if (event.getType() == ChatEvent.Type.UNREAD && osd != null) updateChatBadge(osd);
     }
 
     private static void setOsdText(TextView view, CharSequence text) {
