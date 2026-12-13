@@ -1,7 +1,10 @@
 package com.fongmi.android.tv.ui.custom;
 
+import androidx.recyclerview.widget.RecyclerView;
+
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ActivitySearchBinding;
+import com.fongmi.android.tv.setting.AiSetting;
 import com.fongmi.android.tv.ui.adapter.KeyboardAdapter;
 
 public class CustomKeyboard implements KeyboardAdapter.OnClickListener {
@@ -12,6 +15,13 @@ public class CustomKeyboard implements KeyboardAdapter.OnClickListener {
 
     public static void init(Callback callback, ActivitySearchBinding binding) {
         new CustomKeyboard(callback, binding).initView();
+    }
+
+    /** 页面回到前台时：若「有没有配置大模型」变了，重建键盘让 AI 键跟着出现/消失 */
+    public static void refreshIfNeeded(Callback callback, ActivitySearchBinding binding) {
+        RecyclerView.Adapter<?> current = binding.keyboard.getAdapter();
+        if (current instanceof KeyboardAdapter && ((KeyboardAdapter) current).hasAi() == AiSetting.ready()) return;
+        init(callback, binding);
     }
 
     public CustomKeyboard(Callback callback, ActivitySearchBinding binding) {

@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -247,6 +248,15 @@ public class ChatSettingActivity extends AppCompatActivity {
             lockBox = addCheck(root, "锁屏界面显示语音键", ChatConfig.lockVoice());
             lockBox.setOnCheckedChangeListener((button, checked) -> onLockVoiceToggle(checked));
             lockHint = addHint(root, "");
+            // 必要的权限清单：编号逐条列、加粗加亮。点亮屏幕却弹不出锁屏页，多数是下面几项没给全，
+            // 尤其小米 / 红米的「后台弹出界面」。点下方按钮可逐项检查跳转。
+            addPermissionHint(root, "必要权限（缺一项就可能弹不出锁屏页，请逐项确认）：\n"
+                    + "1. 录音权限 —— 按住说话要用；\n"
+                    + "2. 通知权限 —— 亮屏那条通知要能发出来；\n"
+                    + "3. 全屏通知权限 —— 锁屏上弹出语音页要用；\n"
+                    + "4. 后台弹出界面（小米 / 红米必开）—— 系统设置里允许本 APP 在后台弹出界面，否则点亮屏幕经常弹不出来；\n"
+                    + "5. 自启动 / 后台运行 / 忽略电池优化 —— 开了「后台常驻服务」「开机自动启动」时尤其要允许，否则进程被冻结后不再亮屏拉起。\n"
+                    + "缺哪项点下方「锁屏界面：权限与后台设置」逐项检查。");
 
             // 副选项：在锁屏界面显示消息
             lockMsgBox = addCheck(root, "在锁屏界面显示消息", ChatConfig.showLockMessage());
@@ -597,6 +607,26 @@ public class ChatSettingActivity extends AppCompatActivity {
         v.setTextSize(Util.isLeanback() ? 14 : 12);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(8);
+        root.addView(v, lp);
+        return v;
+    }
+
+    /**
+     * 权限说明：编号 1. 2. 3. ... 逐条列出，加粗加亮（暖黄 + 深色底 + 留白），
+     * 与普通灰色小字说明明显区分。马先生 2026-12-13 定：确认小米「后台弹出界面」开关
+     * 打开后锁屏页明显能弹出，把必要的权限清单放到相关功能开关下，用编号 + 加粗加亮提示用户。
+     */
+    private TextView addPermissionHint(LinearLayout root, String text) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextColor(0xFFFFD54F);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setTextSize(Util.isLeanback() ? 15 : 13);
+        v.setLineSpacing(dp(2), 1f);
+        v.setPadding(dp(10), dp(8), dp(10), dp(8));
+        v.setBackgroundColor(0x33335A00);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(10);
         root.addView(v, lp);
         return v;
     }

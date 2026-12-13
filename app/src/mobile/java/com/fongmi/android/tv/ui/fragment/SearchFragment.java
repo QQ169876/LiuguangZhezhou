@@ -37,8 +37,6 @@ import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.CustomTextListener;
 import com.fongmi.android.tv.ui.dialog.AiSearchDialog;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
-import com.fongmi.android.tv.utils.AiSearch;
-import com.fongmi.android.tv.utils.AiSearchRunner;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.net.OkHttp;
@@ -145,33 +143,9 @@ public class SearchFragment extends BaseFragment implements MenuProvider, WordAd
         String keyword = mBinding.keyword.getText().toString().trim();
         App.post(() -> mRecordAdapter.add(keyword), 250);
         Util.hideKeyboard(mBinding.keyword);
-        if (smart(keyword)) return; // 这句话得先翻译（「持械入宋最新」→「持械入宋 第十一季」），翻译完再搜
+        // 普通搜索完全按原项目功能执行：拿输入原话直接全站搜，不请大模型翻译、不弹 AI 候选。
+        // AI 搜索是另一个按钮（仅配置了大模型才显示），两者各走各的，不再交叉。
         collect(keyword);
-    }
-
-    /**
-     * 普通搜索键也走一遍智能翻译：掺了「最新/第几季/推荐…」这类说法的，按原话搜站里必定空，
-     * 先让模型翻译成站里真有的写法，再拿它全站搜（2026-11-03 马先生：《持械入宋最新》搜不到就是这个原因）。
-     * 看着就是片名的、模型没搭理的，一律照常搜，绝不让用户干等。返回 true = 已经接管。
-     */
-    private boolean smart(final String raw) {
-        if (!AiSearchRunner.interpret(raw, new AiSearchRunner.Direct() {
-
-            @Override
-            public void onKeyword(String keyword) {
-                if (!isAdded()) return;
-                setKeyword(keyword);
-                collect(keyword);
-            }
-
-            @Override
-            public void onPick(AiSearch.Plan plan) {
-                if (!isAdded()) return;
-                showAi(raw); // 要挑一挑的（演员作品表/同类推荐）：弹智能搜索的候选单，答案已在缓存里不会再问一次
-            }
-        })) return false;
-        Notify.show(R.string.ai_search_thinking);
-        return true;
     }
 
     private void collect(String keyword) {
@@ -254,7 +228,11 @@ public class SearchFragment extends BaseFragment implements MenuProvider, WordAd
         mBinding.keyword.post(() -> SiteDialog.create().search().show(this));
     }
 
-    /** 智能搜索：把搜索框里那句大白话交给大模型理解成找片指令，选定后走正常的全站搜索 */
+    /**
+     * AI 搜索（大按钮只在 {@link AiSetting#ready()} 为真时才显示）：
+     * 把搜索框里那句大白话交给大模型理解成找片指令，出候选单，选定后走正常的全站搜索。
+     * 不再回落到普通搜索 —— 两个功能彻底分开，普通搜索那边一律不碰大模型。
+     */
     private void onAiSearch() {
         if (empty()) {
             Notify.show(R.string.ai_search_ask_first);
@@ -264,10 +242,8 @@ public class SearchFragment extends BaseFragment implements MenuProvider, WordAd
             Notify.show(R.string.ai_search_off);
             return;
         }
-        if (!AiSetting.ready()) { // 开关开着但一条能用的模型都没有：跳过模型，照样按这句话本地搜
+        if (!AiSetting.ready()) { // 双保险：按钮本来只在配置好模型时出现，这里不给回落
             Notify.show(R.string.ai_no_model);
-            Util.hideKeyboard(mBinding.keyword);
-            search();
             return;
         }
         Util.hideKeyboard(mBinding.keyword);
@@ -280,8 +256,8 @@ public class SearchFragment extends BaseFragment implements MenuProvider, WordAd
             setKeyword(text);
             App.post(() -> mRecordAdapter.add(text), 250);
             Util.hideKeyboard(mBinding.keyword);
-            // 名字已经定下来了，直接搜：别再走 search() 里的 smart()，否则带「第2季」的
-            // 站内真名又会被当成大白话再问一次模型（白等、白烧一次调用）
+            // 名字已经定下来了，直接全站搜：AI 候选单里点出来的结果是站内真名，
+            // 不必也不该再请大模型翻译一次（普通搜索那条路本来就不碰大模型）
             collect(text);
         }).show(requireActivity());
     }
@@ -307,6 +283,8 @@ public class SearchFragment extends BaseFragment implements MenuProvider, WordAd
     @Override
     public void onPrepareMenu(@NonNull Menu menu) {
         menu.findItem(R.id.action_reset).setVisible(!empty());
+        // AI 搜索按钮只在这台设备配置了可用的大模型时出现；没配就别摆一个点了只会报错的按钮
+        menu.findItem(R.id.action_ai).setVisible(AiSetting.ready());
     }
 
     @Override
@@ -322,6 +300,13 @@ public class SearchFragment extends BaseFragment implements MenuProvider, WordAd
     public void onHiddenChanged(boolean hidden) {
         if (hidden) requireActivity().removeMenuProvider(this);
         else initMenu();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        // 去设置页配好大模型再回来，AI 按钮要能立刻出现（反之关掉配置后要消失）
+        requireActivity().invalidateOptionsMenu();
     }
 
     @Override

@@ -10,6 +10,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.AdapterKeyboardIconBinding;
 import com.fongmi.android.tv.databinding.AdapterKeyboardTextBinding;
+import com.fongmi.android.tv.setting.AiSetting;
 import com.fongmi.android.tv.setting.Setting;
 
 import java.util.ArrayList;
@@ -22,17 +23,35 @@ public class KeyboardAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
     /** 键盘最后一格的「AI」键：不是往框里插字，是触发智能搜索（CustomKeyboard 里拦截） */
     public static final String KEY_AI = "AI";
 
+    private static final String[] EN = {"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+    private static final String[] TW = {"ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ", "ㄏ", "ㄐ", "ㄑ", "ㄒ", "ㄓ", "ㄔ", "ㄕ", "ㄖ", "ㄗ", "ㄘ", "ㄙ", "ㄧ", "ㄨ", "ㄩ", "ㄚ", "ㄛ", "ㄜ", "ㄝ", "ㄞ", "ㄟ", "ㄠ", "ㄡ", "ㄢ", "ㄣ", "ㄤ", "ㄥ", "ㄦ", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
+
     private final List<Integer> icons = Arrays.asList(R.drawable.ic_keyboard_remote, R.drawable.ic_keyboard_left, R.drawable.ic_keyboard_right, R.drawable.ic_keyboard_back, R.drawable.ic_keyboard_search, R.drawable.ic_keyboard, R.drawable.ic_setting_home);
-    private final List<String> enList = Arrays.asList("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", KEY_AI);
-    private final List<String> twList = Arrays.asList("ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ", "ㄏ", "ㄐ", "ㄑ", "ㄒ", "ㄓ", "ㄔ", "ㄕ", "ㄖ", "ㄗ", "ㄘ", "ㄙ", "ㄧ", "ㄨ", "ㄩ", "ㄚ", "ㄛ", "ㄜ", "ㄝ", "ㄞ", "ㄟ", "ㄠ", "ㄡ", "ㄢ", "ㄣ", "ㄤ", "ㄥ", "ㄦ", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", KEY_AI);
+    private final List<String> enList;
+    private final List<String> twList;
     private final OnClickListener listener;
     private final List<Object> mItems;
 
     public KeyboardAdapter(OnClickListener listener) {
         this.mItems = new ArrayList<>();
         this.listener = listener;
+        // AI 搜索键只在这台设备配置了可用的大模型时才摆出来；没配就别给一个点了只会报错的键
+        boolean ai = AiSetting.ready();
+        this.enList = keys(EN, ai);
+        this.twList = keys(TW, ai);
         this.mItems.addAll(icons);
         this.mItems.addAll(Setting.isZhuyin() ? twList : enList);
+    }
+
+    private static List<String> keys(String[] base, boolean ai) {
+        List<String> list = new ArrayList<>(Arrays.asList(base));
+        if (ai) list.add(KEY_AI);
+        return list;
+    }
+
+    /** 当前键盘里有没有摆出 AI 键（页面回到前台时用来判断配置是否已变、要不要重建键盘） */
+    public boolean hasAi() {
+        return enList.contains(KEY_AI);
     }
 
     public interface OnClickListener {

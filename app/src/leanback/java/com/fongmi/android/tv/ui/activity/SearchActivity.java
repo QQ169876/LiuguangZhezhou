@@ -30,7 +30,6 @@ import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.CustomKeyboard;
 import com.fongmi.android.tv.ui.custom.CustomTextListener;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
-import com.fongmi.android.tv.utils.AiSearch;
 import com.fongmi.android.tv.utils.AiSearchRunner;
 import com.fongmi.android.tv.utils.KeyUtil;
 import com.fongmi.android.tv.utils.Notify;
@@ -227,33 +226,9 @@ public class SearchActivity extends BaseActivity implements WordAdapter.OnClickL
         String keyword = mBinding.keyword.getText().toString().trim();
         App.post(() -> mRecordAdapter.add(keyword), 250);
         Util.hideKeyboard(mBinding.keyword);
-        if (smart(keyword)) return; // 这句话得先翻译（「持械入宋最新」→「持械入宋 第十一季」），翻译完再搜
+        // 普通搜索完全按原项目功能执行：拿输入原话直接全站搜，不请大模型翻译、不弹 AI 候选。
+        // AI 搜索是另一个键（仅配置了大模型才显示），两者各走各的，不再交叉。
         go(keyword);
-    }
-
-    /**
-     * 普通搜索键也走一遍智能翻译：掺了「最新/第几季/推荐…」这类说法的，按原话搜站里必定空，
-     * 先让模型翻译成站里真有的写法，再拿它全站搜。看着就是片名的、模型没搭理的，一律照常搜（见 AiSearchRunner）。
-     * 返回 true = 已经接管，结果在回调里出来。
-     */
-    private boolean smart(final String raw) {
-        if (!AiSearchRunner.interpret(raw, new AiSearchRunner.Direct() {
-
-            @Override
-            public void onKeyword(String keyword) {
-                if (isFinishing() || isDestroyed()) return;
-                setKeyword(keyword);
-                go(keyword);
-            }
-
-            @Override
-            public void onPick(AiSearch.Plan plan) {
-                if (isFinishing() || isDestroyed()) return;
-                startAi(raw); // 要挑一挑的（演员作品表/同类推荐）：答案已在缓存里，本页结果区接着展示，不会再问一次
-            }
-        })) return false;
-        Notify.show(R.string.ai_search_thinking);
-        return true;
     }
 
     private void go(String keyword) {
@@ -266,10 +241,11 @@ public class SearchActivity extends BaseActivity implements WordAdapter.OnClickL
     }
 
     /**
-     * 键盘末尾的「AI」键：把搜索框里那句大白话交给大模型理解成找片指令，结果直接摆在右侧结果区。
+     * 键盘末尾的「AI」键（只在 {@link AiSetting#ready()} 为真、即配置了可用大模型时才出现）：
+     * 把搜索框里那句大白话交给大模型理解成找片指令，结果直接摆在右侧结果区。
      * 两条路都通：框里有字 → 直接按 AI 搜（用键盘敲完字按 AI，跟按「搜索」键是平级的另一种搜法）；
      * 框里没字 → 有语音能力的设备先起语音，说完自动进智能搜索；没有语音能力的（部分电视/盒子）
-     * 就提醒先打字，焦点送回搜索框。
+     * 就提醒先打字，焦点送回搜索框。不再回落到普通搜索 —— 两个功能彻底分开。
      */
     @Override
     public void onAi() {
@@ -277,9 +253,8 @@ public class SearchActivity extends BaseActivity implements WordAdapter.OnClickL
             Notify.show(R.string.ai_search_off);
             return;
         }
-        if (!AiSetting.ready()) { // 开关开着但一条能用的模型都没有：跳过模型，照样按这句话本地搜
+        if (!AiSetting.ready()) { // 双保险：AI 键本来只在配置好模型时出现，这里不给回落
             Notify.show(R.string.ai_no_model);
-            onSearch();
             return;
         }
         if (empty()) {
@@ -503,6 +478,8 @@ public class SearchActivity extends BaseActivity implements WordAdapter.OnClickL
     @Override
     protected void onResume() {
         super.onResume();
+        // 去交流/设置页配好大模型再回来，AI 键要能立刻出现（反之关掉配置后要消失）
+        CustomKeyboard.refreshIfNeeded(this, mBinding);
         mBinding.mic.setFocusable(true);
         mBinding.keyword.requestFocus();
     }
