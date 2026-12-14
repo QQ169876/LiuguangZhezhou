@@ -302,9 +302,10 @@ public class WebDavData {
      * 新版 chat_no_auto_voice_fullscreen true=全屏不自动播），由 ChatConfig.isDeprecatedChatKey 归到此类：
      * WebDAV 全量 Prefers / 局域网 Backup 合并包 / 本地备份恢复这几条不走 applySyncPrefers 的路径
      * 一律不传不收，否则同一个 true 会被新旧版本读成完全相反的行为。本机升级迁移单独读旧值，不依赖外部输入。
-     * 其余 chat_* 交流设置（各功能开关）随 WebDAV 全量 Prefers 照常同步；
-     * 服务器地址 / 当前频道 / 已加入频道列表三项由 syncExcluded 单独排除，只在
-     * 用户明确「设置分享码 / 局域网推送」时才传（马先生 2026-12-04：有的设备只需要接收个别频道）。
+     * 其余 chat_* 交流设置与 APP 系统设置由 syncExcluded 统一排除出 WebDAV 双向同步
+     * （马先生 2026-12-15 定调 B：设备不通用、要个性化，电视 1 / 电视 2 配置本就不同）；
+     * chat_server 按 B 口径恢复参与 WebDAV 同步。这些设置仍允许「设置分享码 / 局域网推送」
+     * 两条主动路径携带（走 syncPrefersJson 白名单 + applySyncPrefers 落地）。
      * 交流的对话记录在独立 chat.db、附件在 cache/chat，都不进 Prefers/Backup，天然不参与同步。
      */
     public static boolean localOnly(String key) {
@@ -320,11 +321,14 @@ public class WebDavData {
     }
 
     /**
-     * 只排除 WebDAV「那两项同步」（上传 / 下载合并）的交流键：服务器地址、当前频道、已加入频道列表。
-     * 这三样仍允许「设置分享码」和「局域网推送 → 交流设置」两条主动路径携带（走
-     * ChatConfig.syncPrefersJson 白名单 + applySyncPrefers 落地），本方法不拦它们。
+     * WebDAV 双向同步排除（马先生 2026-12-15 定调 B）：除 chat_server 外，所有 chat_ 交流设置
+     * 与所有 APP 系统设置（Prefers 里非 chat_ 键）都不进网盘，规则收在
+     * ChatConfig.isSyncExcludedKey()。chat_server 按 B 口径恢复参与 WebDAV 同步。
+     *
+     * 「设置分享码」和「局域网推送 → 交流设置 / 系统设置」两条主动路径不受影响：
+     * 它们走 ChatConfig.syncPrefersJson 白名单 + applySyncPrefers 落地，不经本方法。
      * 也刻意不并入 localOnly：本地备份恢复 Backup.restore 用 localOnly 过滤，那是用户自己
-     * 的主动恢复动作，理应能把服务器与频道一起还原回来。
+     * 的主动恢复动作，理应能把全部设置一起还原回来。
      */
     public static boolean syncExcluded(String key) {
         return com.fongmi.android.tv.chat.ChatConfig.isSyncExcludedKey(key);
@@ -351,7 +355,7 @@ public class WebDavData {
         for (Map.Entry<String, ?> entry : prefers.entrySet()) {
             String key = entry.getKey();
             if (localOnly(key)) continue;
-            if (syncExcluded(key)) continue; // 服务器 / 频道不进网盘双向同步，只走分享码与局域网推送
+            if (syncExcluded(key)) continue; // 按 12-15 定调 B：除 chat_server 外不进网盘双向同步，只走分享码与局域网推送
             if (isSourcePref(key)) continue;
             values.put(key, entry.getValue());
         }

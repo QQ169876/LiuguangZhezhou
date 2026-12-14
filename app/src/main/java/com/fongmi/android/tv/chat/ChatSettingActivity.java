@@ -170,7 +170,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         root.addView(title, titleLp);
 
         TextView tip = new TextView(this);
-        tip.setText("本页所有开关与输入改动即时生效，无需保存。服务器、昵称、频道、消息通知、提示音及其音源选择、自动播放语音及其全屏观影例外都集中在此设置。「频道管理」里可按频道或全部清理记录与附件，页面底部也有「清除交流模块缓存」。对话记录与附件仅存本机，不参与任何同步；服务器地址与频道设置只在「设置分享码 / 局域网推送」里传递，不参与网盘双向同步，每台设备可只保留自己要接收的频道。");
+        tip.setText("本页所有开关与输入改动即时生效，无需保存。服务器、昵称、频道、消息通知、提示音及其音源选择、自动播放语音及其全屏观影例外都集中在此设置。「频道管理」里可按频道或全部清理记录与附件，页面底部也有「清除交流模块缓存」。对话记录与附件仅存本机，不参与任何同步；交流服务器地址参与网盘双向同步，其余交流设置与 APP 系统设置不参与（每台设备可保留自己的个性化配置）；设置分享码 / 局域网推送仍可推送全部配置。");
         tip.setTextColor(0xFFAAAAAA);
         tip.setTextSize(tv ? 15 : 13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-2, -2);

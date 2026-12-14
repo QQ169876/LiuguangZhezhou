@@ -775,11 +775,14 @@ public class SyncManager {
         db.getLiveDao().delete();
         db.getConfigDao().delete();
         Star.deleteAll();
-        // 偏好项：本机独有的、三项源、以及交流服务器/频道三项的留下，其余全抹掉
-        // （不抹就是「云端没这项、本机还留着」的合并）。服务器与频道不参与双向同步，
-        //  云端覆盖本机时也不能把它们删掉，否则每台设备都会被统一成同一套频道。
+        // 偏好项：本机独有的、三项源、以及按 12-15 定调 B 被排除的键（除 chat_server 外的
+        // 交流设置与全部系统设置）都留下，云端覆盖本机时不能把各设备个性化的设置删掉。
+        // chat_server 虽按 B 口径恢复参与 WebDAV，但清库这一步也一并保护：老云端包里
+        // 还没有这个键，若在此删掉、insertAll 又补不回来，本机交流地址就空了、交流直接停用。
+        // 云端带了该键时由 insertAll 整份填入覆盖，行为不变。
         for (String key : new ArrayList<>(Prefers.getPrefers().getAll().keySet())) {
             if (WebDavData.localOnly(key) || WebDavData.syncExcluded(key) || WebDavData.isSourcePref(key)) continue;
+            if (com.fongmi.android.tv.chat.ChatConfig.KEY_SERVER_PUBLIC.equals(key)) continue;
             Prefers.remove(key);
         }
         if (WebDavSetting.isCookie()) CookieStore.clear();
@@ -882,7 +885,8 @@ public class SyncManager {
                 configChanged = true;
             }
         }
-        if (!data.getPrefers().isEmpty()) applyPrefers(data.getPrefers(), local.getPrefers());
+        // 局域网推送 / 分享码：配置照旧完整落地，不走 WebDAV 的排除规则
+        if (!data.getPrefers().isEmpty()) applyPrefers(data.getPrefers(), local.getPrefers(), false);
         if (!data.getCookies().isEmpty()) CookieStore.apply(data.getCookies());
         SpiderVault.apply(data.getSpider());
         // 局域网推送（onMerge）：不是那两项同步，配置照旧完整重载、页面照旧完整刷新
@@ -996,7 +1000,7 @@ public class SyncManager {
         Map<String, Object> result = new LinkedHashMap<>();
         for (String name : keys) {
             if (WebDavData.localOnly(name)) continue;
-            if (WebDavData.syncExcluded(name)) continue; // 服务器 / 频道不参与双向同步
+            if (WebDavData.syncExcluded(name)) continue; // 按 12-15 定调 B 排除：除 chat_server 外交流设置与系统设置不进网盘
             if (WebDavData.isSourcePref(name)) continue; // config_ 键不参与同步
             Object b = base.get(name);
             Object l = local.get(name);
@@ -1350,7 +1354,7 @@ public class SyncManager {
             if (old != null && same(old, item)) continue;
             AppDatabase.get().getLiveDao().insertOrUpdate(item);
         }
-        applyPrefers(merged.getPrefers(), backup(local).getPrefers());
+        applyPrefers(merged.getPrefers(), backup(local).getPrefers(), true); // WebDAV 落地
         CookieStore.apply(merged.getData().getCookies());
         // jar 登录态（spider）已由 SpiderSync 独立落地，主文件不再带它
         // ConfigCache 不从同步数据落盘：源缓存跟本机当前源绑定，别台的缓存对本机无用
@@ -1424,7 +1428,7 @@ public class SyncManager {
         AppDatabase.get().getHistoryDao().insertOrUpdate(backup.getHistory());
         for (Map.Entry<String, ?> entry : backup.getPrefers().entrySet()) {
             if (WebDavData.localOnly(entry.getKey())) continue;
-            if (WebDavData.syncExcluded(entry.getKey())) continue; // 服务器 / 频道不参与双向同步
+            if (WebDavData.syncExcluded(entry.getKey())) continue; // 按 12-15 定调 B 排除：除 chat_server 外交流设置与系统设置不进网盘
             if (WebDavData.isSourcePref(entry.getKey())) continue;
             Prefers.put(entry.getKey(), entry.getValue());
         }
@@ -1438,13 +1442,19 @@ public class SyncManager {
         return new HashSet<>(map(items, key).keySet());
     }
 
-    private static void applyPrefers(Map<String, ?> target, Map<String, ?> current) {
+    /**
+     * 落地 Prefers。webdav=true 是网盘双向同步的落地，按 12-15 定调 B 走 syncExcluded
+     * （除 chat_server 外交流设置与系统设置都不落）；webdav=false 是局域网推送 / 分享码，
+     * 配置照旧完整落地，两套严格分开、不混在一起（马先生 2026-12-15：WebDAV 是同步的功能，
+     * 局域网推送和交流模块中发送的配置是一致的，不要混在一起）。
+     */
+    private static void applyPrefers(Map<String, ?> target, Map<String, ?> current, boolean webdav) {
         if (target.isEmpty()) return;
         Map<String, Object> values = new HashMap<>();
         for (Map.Entry<String, ?> entry : target.entrySet()) {
             String name = entry.getKey();
             if (WebDavData.localOnly(name)) continue;
-            if (WebDavData.syncExcluded(name)) continue; // 服务器 / 频道不参与双向同步
+            if (webdav && WebDavData.syncExcluded(name)) continue;
             if (WebDavData.isSourcePref(name)) continue;
             // 老版本发送端的「系统设置」里还带着 ai_models 整串：按条合并，别整块覆盖掉本机的增删改
             if (AiSetting.KEY_MODELS.equals(name)) {
@@ -1491,7 +1501,7 @@ public class SyncManager {
             }
             // 交流设置（服务器地址/频道）经「设置分享码 / 局域网推送 / 本地备份恢复」落地后，
             // 让聊天连接对齐新设置：幂等，仅当地址或频道真的变了才重连。
-            // 网盘双向同步已不带这两项（WebDavData.syncExcluded），这里只为主动路径兜底。
+            // 网盘双向同步与主动推送是两套；这里在两处收尾都调一次，checkSettings 内部幂等。
             com.fongmi.android.tv.chat.ChatClient.get().checkSettings();
             // 同步路径不发 home()/category()/size()：首页分类、节目单、搜索结果都不重拉
             // history() 已让首页重建最近观看，home() 已重拉分类，不必再发 size() 重复请求

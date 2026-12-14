@@ -235,7 +235,8 @@ public class ChatClient {
     /**
      * 交流设置经「设置分享码 / 局域网推送 / 本地备份恢复」落地后调用：若服务器地址或频道
      * 相对当前连接变了，才重连一次；没变则什么都不做（幂等，播放同步每半分钟触发也不会反复断线）。
-     * 网盘双向同步不带服务器与频道（WebDavData.syncExcluded），不会再从这里触发重连。
+     * 按马先生 2026-12-15 定调 B，网盘双向同步只带 chat_server（其余交流设置与系统设置
+     * 由 WebDavData.syncExcluded 排除）；chat_server 落地后若地址真变了会在这里重连一次，没变则不动。
      * 频道列表变化也要重连 —— joinRooms 只在 onOpen 时执行。
      */
     public void checkSettings() {

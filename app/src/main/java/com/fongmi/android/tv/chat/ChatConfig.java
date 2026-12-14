@@ -34,6 +34,8 @@ public class ChatConfig {
     private static final String PEPPER = "liuguang-zhezhou-chat-2026";
 
     private static final String KEY_SERVER = "chat_server";
+    /** 供同步链路识别「唯一参与 WebDAV 的交流设置键」，避免各处硬编码字符串 */
+    public static final String KEY_SERVER_PUBLIC = KEY_SERVER;
     /**
      * 交流服务器默认入口（马先生 2026-12-03）：由旧直连 IP 改为域名，域名走 https / wss。
      * 三个主域是同一台服务器的不同入口，子域 jl. 与路径原样保留 —— 与 ShortcutConfig.DOMAINS
@@ -649,22 +651,35 @@ public class ChatConfig {
      * migrateNoAutoVoiceFullscreen()，不依赖外部输入。
      */
     /**
-     * 不参与 WebDAV 双向同步、但允许「设置分享码 / 局域网推送交流设置」两条主动路径携带的键
-     * （马先生 2026-12-04）：chat_server 服务器地址、chat_channel 当前频道、chat_channels 已加入频道列表。
+     * 不参与 WebDAV 双向同步的键（马先生 2026-12-15 02:27 定调 B，取代 12-04 的「只排三项」）：
      *
-     * 为什么不能跟着网盘自动同步：有的设备只需要接收个别频道，各自连的服务器也可能不同；
-     * 双向同步会把一整份频道列表和服务器地址硬推给每台设备，等于替别的设备擅自决定它订阅谁、
-     * 连哪台服务器。改成只有用户明确按了「分享 / 推送」才传过去，收的一方也是明确动作，
-     * 其余时刻每台设备各留各的。chat_channel 本来就在 isLocalOnlyKey 里，这里一并列出，
-     * 保证云端旧包里残留的这几个键在合并 / 覆盖清库 / 整份替换时都不会被写回本机。
+     * ① **除 chat_server 之外的所有 chat_ 交流设置**（频道、频道列表、提示音、自动播放语音、
+     *    全屏例外、语音辅助开关/模式、全屏静音、消息通知、浮层、角标……）一律不进网盘。
+     *    chat_server 按马先生选的 B 口径**恢复参与 WebDAV 同步**（12-04 曾把它排除，现改回）。
+     * ② **APP 本身的系统设置（Prefers 里所有非 chat_ 键）整体不参与 WebDAV 同步**。
+     *    理由：设备不通用、需要个性化，电视 1 与电视 2 的配置本就不同；若同步具体选项
+     *    （播放、解码、弹幕、投屏、AI、音量等）会互相顶掉、产生问题。
+     *
+     * 但**设置分享码 / 局域网推送仍可推送全部配置**：那两条走
+     * {@link #syncPrefersJson()} 白名单 + {@link #applySyncPrefers(String)} 落地，
+     * 不经过本方法。本方法只被 WebDavData.syncExcluded 调用，作用于
+     * WebDAV 上传 / 合并 / 覆盖清库 / 整份替换 / applyPrefers 这几处；
+     * 本地备份恢复（Backup.restore）用 localOnly 过滤、不调本方法，仍可完整还原本机设置。
      *
      * 注意：这里刻意不放进 isLocalOnlyKey —— 那条会被 applySyncPrefers 用来挡落地，
-     * 一旦挡掉，设置分享码和局域网推送就带不过来了。WebDavData.syncExcluded 据此排除，
-     * 只在 WebDAV 上传 / 合并 / 覆盖清库 / 整份替换 / applyPrefers 这几处生效；
-     * 本地备份恢复（Backup.restore）是用户自己的主动恢复动作，仍可带回服务器与频道。
+     * 一旦挡掉，设置分享码和局域网推送就带不过来了。
+     *
+     * 云端旧包里残留的这些键，在合并 / 覆盖清库 / 整份替换时都不会被写回本机；
+     * chat_server 例外，按 B 口径照常合并落地。
      */
     public static boolean isSyncExcludedKey(String key) {
-        return KEY_SERVER.equals(key) || KEY_CHANNEL.equals(key) || KEY_CHANNELS.equals(key);
+        if (key == null) return true;
+        // chat_server 是唯一放行的交流设置（B 口径）
+        if (KEY_SERVER.equals(key)) return false;
+        // 其余交流设置：全排除
+        if (key.startsWith("chat_")) return true;
+        // APP 系统设置（Prefers 里所有非 chat_ 键）：整体排除，不随网盘同步
+        return true;
     }
 
     public static boolean isDeprecatedChatKey(String key) {
@@ -711,7 +726,8 @@ public class ChatConfig {
      * chat_channel 特殊：本机已经选过频道时一律不覆盖（否则局域网推送 / 设置分享码
      * 会把刚切好的频道顶回旧值）；只有本机从未选过频道时，才把对方带来的频道当初始
      * 频道收下 —— 这样「设置分享码」仍能给新设备带一个可直接用的频道。网盘双向同步
-     * 不再带服务器 / 频道，见 isSyncExcludedKey。
+     * WebDAV 侧按 12-15 定调 B 由 isSyncExcludedKey 单独排除（chat_server 除外）；
+     * 这份白名单是推送/分享码专用的，两套不混。
      * chat_input_voice_mode 属本机独有，即使对方版本较老、把该键塞进分享码也一律不收。
      */
     public static void applySyncPrefers(String json) {
