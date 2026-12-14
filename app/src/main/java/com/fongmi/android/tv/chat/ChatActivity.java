@@ -99,6 +99,8 @@ public class ChatActivity extends AppCompatActivity {
     private final ChatRecorder recorder = new ChatRecorder();
     private boolean cancelRecord;
     private float downY;
+    /** TV 输入框「连按两次 OK 键自动发送」：上一次 OK 键的时间戳（0=没有待配对的第一次） */
+    private long lastOkAt;
 
     // 微信式录音浮层（仅手机端）：按住说话时居中显示，随音量跳动、计时、上滑变红取消
     private View recordOverlay;
@@ -282,8 +284,9 @@ public class ChatActivity extends AppCompatActivity {
         // 手机端透明状态栏：顶栏「更多/管理」会被状态栏盖住，按系统栏 inset 把整体内容下移
         if (!tv) applyInsets(root, pad);
 
-        // 微信式录音浮层：盖在内容之上，按住说话时居中显示（TV 不需要）
-        if (!tv) buildRecordOverlay();
+        // 录音状态浮层：手机端按住说话、TV 端点击式录音都要显示（马先生 2026-12-15：
+        // TV 点下去没提示、不知道开没开始 / 结没结束，得给时长动画和明确文案）。
+        buildRecordOverlay();
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -377,6 +380,7 @@ public class ChatActivity extends AppCompatActivity {
         input.setId(View.generateViewId());
         input.setHint("输入消息");
         input.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (tv) setupOkTwiceSend(input);
         bottom.addView(input);
 
         if (!tv) {
@@ -488,6 +492,31 @@ public class ChatActivity extends AppCompatActivity {
         // 语音模式显示「键盘」图标（点它切回文字），文字模式显示「语音」图标
         switchBtn.setImageResource(voiceMode ? R.drawable.ic_chat_keyboard : R.drawable.ic_chat_voice);
         switchBtn.setContentDescription(voiceMode ? "切换到键盘" : "切换到语音");
+    }
+
+    /**
+     * TV 输入框快捷判断：连续按两次「OK」键就自动发送（马先生 2026-12-15）。
+     * 遥控器 OK 键在盒子上有 KEYCODE_DPAD_CENTER / KEYCODE_ENTER / KEYCODE_NUMPAD_ENTER 几种，
+     * 都按同一个算。第一次按下记时间戳并提示一句，800ms 内第二次按下就走 send()；
+     * 超时作废，避免隔很久的一次点击被当成配对。按键在这里直接消费掉，
+     * 不让系统同时弹输入法 / 往输入框插换行。手机端完全不挂这个监听。
+     */
+    private void setupOkTwiceSend(EditText edit) {
+        edit.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() != android.view.KeyEvent.ACTION_DOWN) return false;
+            if (keyCode != android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                    && keyCode != android.view.KeyEvent.KEYCODE_ENTER
+                    && keyCode != android.view.KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (lastOkAt != 0 && now - lastOkAt < 800) {
+                lastOkAt = 0;
+                send();
+            } else {
+                lastOkAt = now;
+                Toast.makeText(this, "再按一次 OK 发送", Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        });
     }
 
     /**
@@ -751,6 +780,7 @@ public class ChatActivity extends AppCompatActivity {
      */
     private void onTvVoiceClick() {
         if (recorder.isRecording()) {
+            Toast.makeText(this, "正在结束并发送语音…", Toast.LENGTH_SHORT).show();
             finishRecord(false);
             updateTvVoiceBtn(false);
             return;
@@ -773,6 +803,7 @@ public class ChatActivity extends AppCompatActivity {
         if (recorder.start(this)) {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "TV 语音：点击开录成功");
             updateTvVoiceBtn(true);
+            showRecordOverlay(); // 录音中：麦克风 + 音量条 + 计时 + 「再点一下发送」
         } else {
             // MediaRecorder 起不来（蓝牙 SCO 没建链、别的 App 占着麦克风等）：只提示，不崩
             Toast.makeText(this, "无法启动录音，请确认蓝牙耳机已连接或关闭其它录音应用", Toast.LENGTH_SHORT).show();
@@ -961,7 +992,8 @@ public class ChatActivity extends AppCompatActivity {
         card.addView(recordTime);
 
         recordTip = new TextView(this);
-        recordTip.setText("松开发送 · 上滑取消");
+        // TV 是「点一下开录、再点一下停发」，没有上滑取消；提示文案按端给准
+        recordTip.setText(Util.isLeanback() ? "录音中 · 再点一下发送" : "松开发送 · 上滑取消");
         recordTip.setTextColor(Color.parseColor("#D8D8D8"));
         recordTip.setTextSize(13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(
@@ -1003,7 +1035,8 @@ public class ChatActivity extends AppCompatActivity {
         bg.setColor(Color.parseColor(cancel ? "#E6433636" : "#E62B2B2B"));
         GradientDrawable micBg = (GradientDrawable) recordMic.getBackground();
         micBg.setColor(Color.parseColor(cancel ? "#9A9A9A" : "#F04C4C"));
-        recordTip.setText(cancel ? "松开取消" : "松开发送 · 上滑取消");
+        recordTip.setText(cancel ? "松开取消"
+                : (Util.isLeanback() ? "录音中 · 再点一下发送" : "松开发送 · 上滑取消"));
         recordTip.setTextColor(cancel ? Color.WHITE : Color.parseColor("#D8D8D8"));
     }
 

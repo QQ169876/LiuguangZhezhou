@@ -237,7 +237,9 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         h.text.setAlpha(1f);
         bindThumb(h, m);
         if (com.fongmi.android.tv.utils.Util.isLeanback()) {
-            h.itemView.setBackgroundResource(R.drawable.selector_chat_focus);
+            // TV 需要焦点高亮，但常态必须是透明：以前用 selector_chat_focus 给每条消息
+            // 套了个黑色圆角卡片，把气泡的左右位置与颜色差异全包在同款框里，看着跟手机版不一样。
+            h.itemView.setBackgroundResource(R.drawable.selector_chat_item_focus);
             h.itemView.setFocusable(true);
         }
         h.itemView.setOnClickListener(v -> {

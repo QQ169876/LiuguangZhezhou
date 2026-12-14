@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 消息列表项的 TV 焦点背景：未聚焦时完全透明，让气泡自己的左右位置与颜色差异显出来；
+     只有遥控器聚焦 / 按下时才描一圈白边。顶栏底栏按钮仍用 selector_chat_focus（常态也有卡片底）。 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/shape_chat_focused" android:state_focused="true" />
+    <item android:drawable="@drawable/shape_chat_focused" android:state_pressed="true" />
+    <item android:drawable="@android:color/transparent" />
+</selector>
