@@ -2,6 +2,7 @@ package com.fongmi.android.tv.chat;
 
 import android.content.Context;
 import android.media.MediaPlayer;
+import android.media.audiofx.LoudnessEnhancer;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -50,6 +51,8 @@ public class ChatVoicePlayer {
     private static final ChatVoicePlayer INSTANCE = new ChatVoicePlayer();
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaPlayer player;
+    /** >100% 增益用的响度增强器，附着在 MediaPlayer 的 audioSession 上；随 release() 一起释放 */
+    private LoudnessEnhancer enhancer;
     /** 每次发起播放自增：后台下载/解码回来时用它判断这趟是否已被新的点击或 stop 顶掉 */
     private final AtomicLong token = new AtomicLong();
     private final List<ChatMessage> chain = new ArrayList<>();
@@ -297,6 +300,7 @@ public class ChatVoicePlayer {
         release();
         try {
             player = new MediaPlayer();
+            applyVoiceGain(); // 语音消息播放增益（50~200%，默认 120%）：只作用于这一条语音
             player.setDataSource(path);
             player.setOnCompletionListener(mp -> {
                 if (player != mp) return;
@@ -319,6 +323,59 @@ public class ChatVoicePlayer {
         } catch (Exception e) {
             release();
             if (myToken == token.get()) onItemEnded(false);
+        }
+    }
+
+    /**
+     * 应用语音消息播放增益（马先生 2026-12-15：语音消息音量偏小，给个 50%~200%、默认 120% 的调整）。
+     * 与「间隔提示音音量」完全分开：那只管「滋」那声启麦音，这里只管语音消息本身。
+     *
+     * MediaPlayer.setVolume 只能衰减（0~1，>1 会被 clamp），所以分两段：
+     *  - gain < 100%：setVolume(gain/100, gain/100) 衰减；
+     *  - gain > 100%：用 LoudnessEnhancer 附着到 player 的 audioSession 做正增益（mB），
+     *    换算 20*log10(倍率) dB → *100 得 mB。设备不支持时静默退回原始音量，绝不让播放崩。
+     *  - 100%：什么都不做，保持原始音量。
+     */
+    private void applyVoiceGain() {
+        if (player == null) return;
+        int gain = ChatConfig.voiceGain();
+        LoudnessEnhancer le = null;
+        try {
+            if (gain < 100) {
+                float v = gain / 100f;
+                player.setVolume(v, v);
+            } else if (gain > 100) {
+                int sid = player.getAudioSessionId();
+                if (sid == 0) return; // 0 是全局 output mix，需要额外权限；别动它，按原始音量播
+                int mb = (int) (2000 * Math.log10(gain / 100f)); // dB*100 = mB
+                le = new LoudnessEnhancer(sid);
+                le.setTargetGain(mb);
+                le.setEnabled(true);
+                enhancer = le;
+                DebugLog.d("Chat", "语音增益 +" + mb + "mB（" + gain + "%）");
+            }
+        } catch (Throwable ignored) {
+            // 部分盒子 / 老系统没有响度增强效果：退回原始音量，不影响这条语音正常播。
+            // 局部 le 可能已构造但还没赋给字段，这里一并收掉，别留个 effect 等 GC。
+            if (le != null) {
+                try {
+                    le.release();
+                } catch (Throwable ignored2) {
+                }
+            }
+            releaseEnhancer();
+            // 日志别带异常类名，否则会被「运行报错上报」误判成崩溃，周期性生成误报
+            DebugLog.d("Chat", "语音增益不可用，按原始音量播放");
+        }
+    }
+
+    private void releaseEnhancer() {
+        if (enhancer != null) {
+            try {
+                enhancer.release();
+            } catch (Throwable ignored) {
+            }
+            enhancer = null;
         }
     }
 
@@ -401,6 +458,7 @@ public class ChatVoicePlayer {
     }
 
     private void release() {
+        releaseEnhancer(); // 先撤掉附着在旧 audioSession 上的增益器，别串到下一条 / 别的播放
         if (player != null) {
             try {
                 player.release();

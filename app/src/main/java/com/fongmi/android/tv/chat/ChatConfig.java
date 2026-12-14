@@ -15,13 +15,13 @@ import java.util.Locale;
  * 交流功能配置。pepper 与房间号派生用；服务器地址可从设置页修改。
  * 所有键集中在此，避免散落。
  *
- * 同步范围：本类除「设备唯一 ID」「昵称」「首页未读计数」「当前所在频道」「输入框语音/文字模式」
- * 「锁屏语音键开关」「后台常驻服务开关」「开机自动启动开关」「锁屏显示消息开关」「锁屏新消息信号」「锁屏媒体卡片开关」
- * 「间隔提示音音量」「服务器迁移标记与测速入口下标」「未播语音标记」以外的设置
- * （服务器/已加入频道列表/浮层/消息通知/提示音开关/提示音音源选择/全屏播放静音/自动播放语音/全屏观影不自动播放语音/未读提醒开关）
- * 都存在 Prefers。局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat），
- * WebDAV 同步走全量 Prefers；两条路径都不带昵称 —— 昵称是每台设备自己的身份，同步过去会多台顶同一个名字、
- * 消息分不清谁发的。改一台的服务器/频道列表能同步到别的设备（ChatClient.checkSettings 负责落地后重连生效）。
+ * 两套通道严格分开（马先生 2026-12-15 定调 B）：
+ *  - WebDAV 双向同步：只带 chat_server（交流服务器地址），其余交流设置与 APP 系统设置一律不进网盘，
+ *    由 isSyncExcludedKey() / WebDavData.syncExcluded() 统一排除；
+ *  - 设置分享码 / 局域网推送：走 syncPrefersJson() 白名单 + applySyncPrefers() 落地，
+ *    可推送交流的全部配置；局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat）。
+ * 本机独有项（设备 ID、昵称、未读计数、当前频道、输入框模式、锁屏一组、间隔提示音音量、
+ * 语音消息增益、服务器迁移标记、未播语音标记等）由 isLocalOnlyKey() 归拢，不参与任何同步与推送。
  * 「当前所在频道」是每台设备各自的浏览状态：曾随全量 Prefers 同步，被云端旧值覆盖后
  * 重新进入交流页就丢掉最后频道（马先生 2026-12-02 反馈），现归入本机独有，
  * 永不上传、永不被同步/推送/备份恢复覆盖；未读计数同理。
@@ -105,6 +105,13 @@ public class ChatConfig {
     private static final String KEY_SEP_VOLUME = "chat_sep_volume";
     /** 间隔提示音的基准电平：100% 时用这个值，50% 正好是原来的一半（约 -6dB），0% 直接不响 */
     public static final float SEP_VOLUME_BASE = 0.85f;
+    /** 语音消息播放增益（50~200，默认 120）：只作用于 MediaPlayer 播语音消息本身，
+     *  与「间隔提示音音量」是两套。手机与 TV 扬声器 / 功放差异大，每台设备各自调，本机独有，
+     *  见 isLocalOnlyKey() ⑮。马先生 2026-12-15：反馈语音消息音量偏小，默认给 120%。 */
+    private static final String KEY_VOICE_GAIN = "chat_voice_gain";
+    public static final int VOICE_GAIN_MIN = 50;
+    public static final int VOICE_GAIN_MAX = 200;
+    public static final int VOICE_GAIN_DEFAULT = 120;
     /** 未播放的语音消息 id（只记别人发来、本机还没播完的）：气泡用亮一档的蓝区分。
      *  本机独有，不参与任何同步；只存未播的，历史 / 老版本消息默认算已听，升级后不会满屏变色。 */
     private static final String KEY_VOICE_UNPLAYED = "chat_voice_unplayed";
@@ -379,6 +386,23 @@ public class ChatConfig {
     }
 
     /**
+     * 语音消息播放增益：50~200（百分比），默认 120。
+     * 100% = 原始音量；<100% 用 MediaPlayer.setVolume 衰减，>100% 用 LoudnessEnhancer 提升。
+     * 只作用于语音消息本身，不影响「滋」间隔提示音、也不影响影片 / 提示音的音量。
+     * 每台设备扬声器 / 功放不同，属本机听感偏好，本机独有、不参与任何同步与推送。
+     * 读取时钳制到 50~200：老版本同步包 / 备份里若混进越界值也不至于让增益器报错。
+     */
+    public static int voiceGain() {
+        int v = Prefers.getInt(KEY_VOICE_GAIN, VOICE_GAIN_DEFAULT);
+        return v < VOICE_GAIN_MIN ? VOICE_GAIN_MIN : (v > VOICE_GAIN_MAX ? VOICE_GAIN_MAX : v);
+    }
+
+    public static void voiceGain(int percent) {
+        Prefers.put(KEY_VOICE_GAIN, percent < VOICE_GAIN_MIN ? VOICE_GAIN_MIN
+                : (percent > VOICE_GAIN_MAX ? VOICE_GAIN_MAX : percent));
+    }
+
+    /**
      * 全屏播放时新消息静音：默认开。看片全屏收到新消息时不响提示音，
      * 但不影响通知横幅 / 浮层 / 未读角标，也不影响语音消息是否自动播放
      * （那由 autoPlayVoice() + noAutoVoiceFullscreen() 两个开关决定），更不影响手动点开语音。
@@ -632,6 +656,7 @@ public class ChatConfig {
      *    同步过去等于把一台的音量硬套到另一台。
      * ⑭ chat_voice_unplayed 未播语音标记：每台设备各自听没听过，同步过去等于替别的设备擅自把
      *    它还没听的语音标成已听（或反过来），气泡颜色全乱。
+     * ⑮ chat_voice_gain 语音消息播放增益：同 ⑬，每台设备扬声器 / 功放不同，音量硬套过去不合适。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
@@ -641,7 +666,7 @@ public class ChatConfig {
                 || KEY_LOCK_BOOT.equals(key) || KEY_LOCK_SHOW_MESSAGE.equals(key)
                 || KEY_LOCK_UNREAD.equals(key) || KEY_MEDIA_CARD.equals(key)
                 || KEY_SERVER_MIGRATED.equals(key) || KEY_SERVER_INDEX.equals(key)
-                || KEY_SEP_VOLUME.equals(key) || KEY_VOICE_UNPLAYED.equals(key);
+                || KEY_SEP_VOLUME.equals(key) || KEY_VOICE_GAIN.equals(key) || KEY_VOICE_UNPLAYED.equals(key);
     }
 
     /**

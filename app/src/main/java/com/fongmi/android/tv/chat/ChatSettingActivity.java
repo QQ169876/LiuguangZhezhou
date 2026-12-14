@@ -73,6 +73,9 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox voiceAssistBox;
     private Button voiceAssistModeBtn;
     private int pendingVoiceAssistMode;
+    /** 语音消息播放增益：50~200，默认 120。选中即落盘，本机独有、不参与同步 */
+    private Button voiceGainBtn;
+    private int pendingVoiceGain;
     private CheckBox badgeBox;
     /** 锁屏界面显示语音键：仅手机端有，TV 端恒为 null，所有读写都要判空 */
     private CheckBox lockBox;
@@ -170,7 +173,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         root.addView(title, titleLp);
 
         TextView tip = new TextView(this);
-        tip.setText("本页所有开关与输入改动即时生效，无需保存。服务器、昵称、频道、消息通知、提示音及其音源选择、自动播放语音及其全屏观影例外都集中在此设置。「频道管理」里可按频道或全部清理记录与附件，页面底部也有「清除交流模块缓存」。对话记录与附件仅存本机，不参与任何同步；交流服务器地址参与网盘双向同步，其余交流设置与 APP 系统设置不参与（每台设备可保留自己的个性化配置）；设置分享码 / 局域网推送仍可推送全部配置。");
+        tip.setText("改动即时生效，无需保存。");
         tip.setTextColor(0xFFAAAAAA);
         tip.setTextSize(tv ? 15 : 13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-2, -2);
@@ -183,7 +186,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         // 失焦时统一归一化成一层协议写回输入框，绝不会再拼成 https://https://…；
         // 只有地址真变了才重连，避免每敲一个字符就把聊天连接断一次。
         serverEdit.setOnFocusChangeListener((v, hasFocus) -> { if (!hasFocus) commitServer(); });
-        addHint(root, "三个平替域名 jl.169876.us.kg / jl.12356.cool / jl.169876.xyz 是同一台服务器；APP 启动会在后台各测一次响应速度，自动用最快的那个，某个不通也会自动换。填域名或带 http://、https:// 的完整地址都行，协议会自动识别；设置页只按录入内容校验，不会替你改成别的域名。");
+        addHint(root, "交流数据中继服务器地址。");
 
         addSection(root, "昵称设置");
         nickEdit = addField(root, "昵称", ChatConfig.nick(), "用于消息显示的昵称");
@@ -210,17 +213,17 @@ public class ChatSettingActivity extends AppCompatActivity {
         // 「滋」那声启麦音的音量单独可调（马先生 2026-12-04：默认 50%，太响可再往下调）
         pendingSepVolume = ChatConfig.sepVolume();
         sepVolBtn = addButton(root, sepVolumeLabel(), v -> chooseSepVolume());
-        addHint(root, "两种提示音都是 APP 内置短音，不依赖系统提示音，也不读外部文件：默认「一声光」（0.33 秒，原来两声「咣咣」已按您的要求改成一声），备选「奶声猫叫」（0.38 秒）。选中即生效并可直接试听；此选择参与局域网 / WebDAV 同步。一条新消息只出一声：「光」给文字 / 图片消息，也给没开自动播放的语音消息；开了自动播放的语音消息改响下面那声「滋」（建伍启麦音），不再「光」完又「滋」。关掉上面的总开关后，「光」这路全都不响。「间隔提示音音量大小」只管「滋」这一声，默认 50%（原来的一半），可调到 0% 静音或 100% 恢复原音量；它只在本机生效，不参与同步。");
+        addHint(root, "新消息提示音与音量，选中即可试听。");
         muteFullBox = addCheck(root, "全屏播放时新消息静音", ChatConfig.muteFullscreen());
         overlayBox = addCheck(root, "播放时显示交流浮层", ChatConfig.overlayOnPlay());
-        addHint(root, "与微信一致：交流界面在前台时不弹通知、不响铃；交流页在后台或未打开时才提醒。「全屏播放时新消息静音」只静提示音，不管通知横幅 / 浮层 / 未读角标，也不决定语音消息要不要自动播放（那由下面「自动播放语音消息」单独控制），两者互不影响。");
+        addHint(root, "交流页在前台时不弹通知、不响铃。");
 
         addSection(root, "自动播放语音设置");
         autoVoiceBox = addCheck(root, "自动播放语音消息（任何状态下）", ChatConfig.autoPlayVoice());
         noVoiceFullBox = addCheck(root, "全屏观影时不自动播放语音消息", ChatConfig.noAutoVoiceFullscreen());
         voiceHint = addHint(root, "");
         addButton(root, "试听「滋」一声（按上面选的音量）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep(pendingSepVolume));
-        addHint(root, "自动播放的语音消息会先响一声短促的「启麦音」，然后直接播语音；连续播放时它就是两条语音之间的分隔，像对讲机换人说话。这声音取自真实对讲机「FS1200（建伍）」启麦音效（约 0.11 秒），不再是合成的纯音「滴」，在电视上也不刺耳。手动点开的语音不响。「光」与这一声「滋」二选一：语音消息开了自动播放就只出「滋」，没开自动播放（以及文字 / 图片消息）就只出「光」，一条消息绝不叠两声；连续语音之间也是这一声「滋」在分隔。音量在「消息通知设置」里的「间隔提示音音量大小」调整，默认 50%，选中即可回来试听；此音与其音量都不参与同步。别人发来的语音没播过时气泡是亮蓝色、小喇叭纯白，播完自动变回原来的深蓝；中途停止或下载失败会保持亮蓝，提醒接着听。自己发的语音不标未听，升级前的老消息也默认算已听完。");
+        addHint(root, "收到语音消息时自动播放，播前响一声启麦音。");
 
         // 辅助开关：全屏观影时语音和影片声音重合，打开后按所选方式避让，播完自动恢复
         voiceAssistBox = addCheck(root, "自动播放语音时避让影片声音", ChatConfig.voiceAssist());
@@ -232,7 +235,12 @@ public class ChatSettingActivity extends AppCompatActivity {
             persistAll();
         });
         updateVoiceAssistMode();
-        addHint(root, "打开后，自动播放语音期间不再和影片声音重合，播完自动恢复。可选两种处理方式：①暂停视频——播语音时暂停影片，播完接着播；②压制声音——播语音时把影片音量降到原来的 20%，播完恢复原有音量。只对「自动播放语音」生效，手动点开语音不受影响；中途关掉开关、退出播放页或播放被中断都会恢复。这两项参与交流设置同步。");
+        addHint(root, "自动播放语音时暂停影片或压低影片音量，播完恢复。");
+
+        // 语音消息播放增益：与「间隔提示音音量」是两套，只调语音消息本身
+        pendingVoiceGain = ChatConfig.voiceGain();
+        voiceGainBtn = addButton(root, voiceGainLabel(), v -> chooseVoiceGain());
+        addHint(root, "语音消息音量增益，默认 120%，下一条语音生效。");
         // 两级开关不是并列关系：总开关关时例外项无意义，置灰并明确说明，避免用户以为勾了就生效。
         // 另外「锁屏语音键」依赖这个总开关：关掉它就必须连带关闭锁屏键，否则功能会静默失效。
         autoVoiceBox.setOnCheckedChangeListener((button, checked) -> {
@@ -257,7 +265,7 @@ public class ChatSettingActivity extends AppCompatActivity {
             // 默认打开（马先生 2026-12-03）：装上新版点亮锁屏就能看到这张卡片。
             addSection(root, "锁屏媒体卡片（仅手机端，默认开）");
             mediaCardBox = addCheck(root, "在锁屏通知栏显示媒体控制卡片", ChatConfig.mediaCard());
-            addHint(root, "像音乐播放器那样，在锁屏上显示一张控制卡片：上方显示当前频道最后一条消息（语音带时长），中间那个默认的麦克风键「点一下开始录音、再点一下就停止并直接发送」，只要两下，不用再单独点一次「发送」；录音中点卡片可取消。上 / 下键切换频道，空闲时点卡片可播放最后一条语音。录音只在开始到发送完成这几秒临时保活，不常驻后台、不开机自启。锁屏上会明文显示消息内容，介意可关闭。它与下面的「锁屏界面显示语音键」是两个独立功能，各自开关、互不跳转；本开关只在本机生效，不参与同步，TV 端不可用。");
+            addHint(root, "锁屏通知栏的控制卡片，点麦克风可录发语音。");
 
             addSection(root, "锁屏界面（仅手机端）");
             lockBox = addCheck(root, "锁屏界面显示语音键", ChatConfig.lockVoice());
@@ -276,7 +284,7 @@ public class ChatSettingActivity extends AppCompatActivity {
             // 副选项：在锁屏界面显示消息
             lockMsgBox = addCheck(root, "在锁屏界面显示消息", ChatConfig.showLockMessage());
             lockMsgBox.setOnCheckedChangeListener((button, checked) -> onLockMsgToggle(checked));
-            addHint(root, "打开后，锁屏页上半部约 2/3 会显示所选频道最近消息（字体略放大），下半部仍是那个大圆形语音键；关掉时上半部只留大字频道选择，页面最简单。锁屏上会明文显示聊天内容，任何点亮屏幕的人都看得到，介意请保持关闭。有新消息的频道会带红点 / 数字，点亮屏幕时优先自动切到最新来消息的频道。");
+            addHint(root, "锁屏页显示最近消息，会明文显示内容。");
 
             // 后台与开机：两项默认全关。本 APP 的交流只是辅助功能，多数人不需要常驻服务 / 开机自启。
             addSection(root, "后台与开机（默认全关，按需开启）");
@@ -287,7 +295,7 @@ public class ChatSettingActivity extends AppCompatActivity {
             lockBootBox.setOnCheckedChangeListener((button, checked) -> onLockBootToggle(checked));
 
             addButton(root, "锁屏界面：权限与后台设置", v -> checkLockSpecialPermissions());
-            addHint(root, "开启后，手机锁屏状态下点亮屏幕会直接出现锁屏页：下半截一个大圆形麦克风按钮，按住说话、松手发到当前频道；上半部是大字频道选择，可左右滑动 / 点击切换，也能用「＋」选择或输入新频道。它依赖「自动语音播报」（即上面的「自动播放语音消息（任何状态下）」）：勾选时会提示并自动帮您打开，之后关掉播报也会连带关掉本项。默认不常驻后台、不开机自启：只在 APP 还开着的时候有效，进程被回收或手机重启后手动打开一次 APP 即可恢复；需要真正随时可用再打开上面两项。需要录音、通知与全屏通知权限。以上开关都只在本机生效、不参与同步；TV 端不可用。");
+            addHint(root, "锁屏点亮屏幕时出现语音键，按住说话、松手发送。");
         }
 
         addSection(root, "未读提醒");
@@ -305,7 +313,7 @@ public class ChatSettingActivity extends AppCompatActivity {
 
         addSection(root, "本机缓存");
         addButton(root, "清除交流模块缓存", v -> confirmClearCache());
-        addHint(root, "清空全部频道在本机的对话记录、语音 / 图片 / 附件缓存和首页未读角标，等价于「频道管理 → 全部清理」。只想清某一个频道，请用「频道管理 → 按频道清理记录及附件」。服务器地址、昵称、频道、各项开关与同步设置都会保留，服务端和其它设备上的消息也不受影响。本机清掉的记录无法恢复，但服务端仍在暂存期内的消息，下次进入交流页或重连时会自动补回。");
+        addHint(root, "清空本机对话记录、语音与附件缓存，设置保留。");
 
         // 改动即时生效，底部「保存 / 返回」两个按钮已去掉（马先生 2026-12-04）。
         // TV 端焦点链只串页面里真实存在的输入项，链尾回到链首闭环，不再一路拨到最底。
@@ -343,9 +351,9 @@ public class ChatSettingActivity extends AppCompatActivity {
         lockBootBox.setEnabled(bootOn);
         lockBootBox.setAlpha(bootOn ? 1f : 0.45f);
         if (!on) {
-            lockModeHint.setText("锁屏界面显示语音键未开启：显示消息、后台与开机三项暂不生效（会保留您的勾选，打开主开关后恢复）。");
+            lockModeHint.setText("未开启：显示消息、后台与开机暂不生效。");
         } else if (!fg) {
-            lockModeHint.setText("当前：仅 APP 运行期间有效。不会常驻后台、不弹常驻通知、不占用开机启动；APP 进程被系统回收或手机重启后，手动打开一次 APP 即可恢复。适合偶尔用一下，也是默认状态。");
+            lockModeHint.setText("当前：仅 APP 运行期间有效。");
         } else {
             lockModeHint.setText("当前：后台常驻。会有一条低打扰常驻通知保持亮屏监听，任何时刻点亮屏幕都能弹出语音键。"
                     + (lockBootBox.isChecked()
@@ -438,7 +446,7 @@ public class ChatSettingActivity extends AppCompatActivity {
     private void updateLockHint() {
         if (lockHint == null || lockBox == null) return;
         if (!lockBox.isChecked()) {
-            lockHint.setText("状态：未开启。默认只在 APP 运行期间监听亮屏，不常驻后台、不开机自启；需要录音、通知、全屏通知等权限，点下方按钮可逐项检查。开关只在本机生效，不参与同步，改动即时生效。");
+            lockHint.setText("状态：未开启。仅在 APP 运行期间有效，权限可点下方逐项检查。");
             return;
         }
         StringBuilder sb = new StringBuilder("状态：已开启（改动即时生效）。");
@@ -729,6 +737,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         ChatConfig.noAutoVoiceFullscreen(noVoiceFullBox.isChecked());
         ChatConfig.voiceAssist(voiceAssistBox.isChecked());
         ChatConfig.voiceAssistMode(pendingVoiceAssistMode);
+        ChatConfig.voiceGain(pendingVoiceGain);
         ChatConfig.msgTone(toneBox.isChecked());
         ChatConfig.tone(pendingTone);
         ChatConfig.sepVolume(pendingSepVolume);
@@ -824,6 +833,33 @@ public class ChatSettingActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** 语音消息播放增益单选：50%~200%，默认 120%，选中即落盘并即时生效；本机独有、不参与同步 */
+    private void chooseVoiceGain() {
+        final int[] values = {50, 75, 100, 120, 150, 200};
+        String[] labels = new String[values.length];
+        for (int i = 0; i < values.length; i++) {
+            labels[i] = values[i] + "%" + (values[i] == 100 ? "（原始音量）" : "")
+                    + (values[i] == 120 ? "（默认）" : "");
+        }
+        int current = 3;
+        for (int i = 0; i < values.length; i++) if (values[i] == pendingVoiceGain) current = i;
+        new AlertDialog.Builder(this)
+                .setTitle("语音消息音量增益")
+                .setSingleChoiceItems(labels, current, (d, which) -> {
+                    pendingVoiceGain = values[which];
+                    persistAll();
+                    voiceGainBtn.setText(voiceGainLabel());
+                    d.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private String voiceGainLabel() {
+        return "语音消息音量增益：" + pendingVoiceGain + "%"
+                + (pendingVoiceGain == ChatConfig.VOICE_GAIN_DEFAULT ? "（默认）" : "");
     }
 
     /** 辅助避让方式的选择弹窗：选中即落盘，与页面「改动即时生效」口径一致 */
