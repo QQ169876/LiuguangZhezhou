@@ -17,6 +17,7 @@ import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.setting.AiSetting;
 import com.fongmi.android.tv.api.config.WallConfig;
 import com.fongmi.android.tv.bean.Config;
+import com.fongmi.android.tv.chat.ChatConfig;
 import com.fongmi.android.tv.databinding.DialogConfigBinding;
 import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.impl.ConfigListener;
@@ -147,6 +148,7 @@ public class ConfigDialog extends BaseAlertDialog {
         String text = shortcut(raw);
         String name = binding.name.getText().toString().trim();
         Shortcut.moon(raw); // 快捷码顺带把影视站网址带上
+        carryChat(raw); // 快捷码对应的交流服务器地址（远端 kuaijie.json 的 chat 字段）
         markInsider(raw); // 快捷码录进来的算自己人：内置大模型放行，并把智能识别打开
         if (edit) Config.find(url, type).url(text).update();
         if (text.isEmpty()) Config.delete(url, type);
@@ -165,6 +167,16 @@ public class ConfigDialog extends BaseAlertDialog {
         FragmentActivity activity = requireActivity();
         if (activity == null || activity.isFinishing()) return;
         ((ConfigListener) activity).setConfig(Config.find(Shortcut.live(raw), 1)); // 直播源按远程配置走，不再写死 DIRECT
+    }
+
+    /**
+     * 交流服务器地址只在录入快捷码时从远端配置匹配填入（马先生 2026-12-14）：
+     * APP 默认安装交流模块地址为空，普通用户不填快捷码就不会连交流服务器。
+     * 远端没配 chat 就不动用户已设的。
+     */
+    private void carryChat(String raw) {
+        String address = Shortcut.chat(raw);
+        if (!address.isEmpty()) ChatConfig.server(address);
     }
 
     private void onNegative(View view) {
@@ -199,12 +211,14 @@ public class ConfigDialog extends BaseAlertDialog {
     });
 
     /**
-     * 快捷码（520/521/6669）录进来的：这是自己人（马先生 2026-11-03 定）——
-     * 内置那两条大模型放行，并**顺手把智能识别打开**（新装的默认是关的）。
-     * 标记走账号同步，别的设备同步到它也能用内置的。
+     * 快捷码录进来的：这是自己人（马先生 2026-11-03 定）—— 内置那两条大模型放行，
+     * 并**顺手把智能识别打开**（新装的默认是关的）。标记走账号同步，别的设备同步到它也能用内置的。
+     * ⚠️ 520 除外（马先生 2026-12-14 定）：520 不再自动匹配那两条内置大模型，
+     * 只有 521 / 6669 才按自己人处理。520 的点播源、直播源、影视站网址照旧带，不受影响。
      */
     private void markInsider(String raw) {
         if (!Shortcut.isCode(raw)) return;
+        if ("520".equals(raw == null ? "" : raw.trim())) return;
         AiSetting.putInsider(true);
         AiSetting.putEnabled(true);
     }

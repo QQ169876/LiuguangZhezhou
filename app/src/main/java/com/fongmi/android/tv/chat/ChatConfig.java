@@ -57,6 +57,15 @@ public class ChatConfig {
     private static final String KEY_AUTO_PLAY_VOICE = "chat_auto_play_voice";
     /** 全屏观影时不自动播放语音消息：总开关的例外项，默认开。语义为负向，故换新键，见下方迁移说明。 */
     private static final String KEY_NO_AUTO_VOICE_FULLSCREEN = "chat_no_auto_voice_fullscreen";
+    /** 自动播放语音的辅助开关（马先生 2026-12-14）：全屏观影时语音与影片声音重合，打开后按模式避让。默认关 */
+    private static final String KEY_VOICE_ASSIST = "chat_voice_assist";
+    /** 辅助模式：0=暂停视频（播完恢复）、1=压制声音（降低视频音量，播完恢复原音量）。默认 0 */
+    private static final String KEY_VOICE_ASSIST_MODE = "chat_voice_assist_mode";
+    public static final int VOICE_ASSIST_PAUSE = 0;
+    public static final int VOICE_ASSIST_DUCK = 1;
+    /** 压制模式下的视频音量（原音量的比例） */
+    public static final float VOICE_ASSIST_DUCK_RATIO = 0.2f;
+
     /** 废弃：旧版「全屏播放时自动播放语音」是正向开关（true=全屏自动播），与本版例外项语义相反。
      *  只用于本机一次性升级迁移；绝不导出到同步包，也绝不接收外部带进来的同名值。 */
     private static final String KEY_LEGACY_AUTO_VOICE_FULLSCREEN = "chat_auto_play_voice_fullscreen";
@@ -105,22 +114,37 @@ public class ChatConfig {
         return PEPPER;
     }
 
+    /**
+     * 当前交流服务器地址（马先生 2026-12-14 定）：**APP 默认安装留空**，
+     * 只有录入快捷码时才由远端 kuaijie.json 的 chat 字段（或离线时的内置默认）填入，
+     * 也可由用户在设置页自己填。普通用户装完交流模块地址为空，不会连任何交流服务器。
+     *
+     * ⚠️ 已安装客户端升级上来时**不要把已有的默认地址清掉**（马先生 2026-12-14）：
+     * 老版本 server() 会把空值兜回 DEFAULT_SERVER 并落盘，这些设备存的就是默认地址；
+     * 若新版本把它当「没设过」清成空，客户一更新交流地址就空了。判据用 KEY_SERVER_MIGRATED
+     * （老版跑过 server() 就置过 true）或 chat_server 键本身存在 —— 有其一就算老客户端，
+     * 地址原样保留。只有**全新安装**（两个键都不存在）才留空。
+     * 旧直连 IP 依旧只迁一次成默认域名。
+     */
     public static String server() {
-        String v = Prefers.getString(KEY_SERVER, DEFAULT_SERVER).trim();
+        boolean installed = Prefers.getBoolean(KEY_SERVER_MIGRATED, false)
+                || Prefers.getPrefers().contains(KEY_SERVER);
+        String v = Prefers.getString(KEY_SERVER, "").trim();
         if (!Prefers.getBoolean(KEY_SERVER_MIGRATED, false)) {
             Prefers.put(KEY_SERVER_MIGRATED, true); // 只迁一次；之后用户主动填什么就保留什么，不再被改回去
-            if (v.isEmpty() || isLegacyHost(stripScheme(v))) {
+            if (!v.isEmpty() && isLegacyHost(stripScheme(v))) {
                 v = DEFAULT_SERVER;
                 Prefers.put(KEY_SERVER, v);
             }
         }
-        return v.isEmpty() ? DEFAULT_SERVER : v;
+        // 新装留空；老客户端（含存着默认地址的）原样返回，不清空
+        return installed ? v : "";
     }
 
-    /** 录入即规范化后落盘：绝不把用户贴进来的协议头 / 路径原样存下，避免下次再拼一层 */
+    /** 录入即规范化后落盘：绝不把用户贴进来的协议头 / 路径原样存下，避免下次再拼一层；允许清空 */
     public static void server(String value) {
         String fixed = normalizeServer(value);
-        Prefers.put(KEY_SERVER, fixed.isEmpty() ? DEFAULT_SERVER : fixed);
+        Prefers.put(KEY_SERVER, fixed);
         Prefers.put(KEY_SERVER_MIGRATED, true); // 用户主动设过，不再迁移
         Prefers.put(KEY_SERVER_INDEX, 0);        // 地址变了，重新从主入口开始试
     }
@@ -269,6 +293,30 @@ public class ChatConfig {
     public static boolean shouldAutoPlayVoice(boolean inFullscreenPlayback) {
         if (!autoPlayVoice()) return false;
         return !(inFullscreenPlayback && noAutoVoiceFullscreen());
+    }
+
+    /**
+     * 「自动播放语音」的辅助开关（马先生 2026-12-14）：全屏观影时语音和影片声音会重合、
+     * 哪个也听不清。打开后，自动播放语音期间由播放页按 {@link #voiceAssistMode()} 避让，
+     * 播完自动恢复。默认关，升级后行为不突变。只在「自动播放」这条链路生效，手动点开语音不受影响。
+     * 属交流设置，参与同步（WebDAV 全量 Prefers / 设置分享码 / 局域网推送）。
+     */
+    public static boolean voiceAssist() {
+        return Prefers.getBoolean(KEY_VOICE_ASSIST, false);
+    }
+
+    public static void voiceAssist(boolean value) {
+        Prefers.put(KEY_VOICE_ASSIST, value);
+    }
+
+    /** 辅助处理方式：0=暂停视频（播完恢复）、1=压制声音（降低视频音量，播完恢复原音量）。默认 0 */
+    public static int voiceAssistMode() {
+        int mode = Prefers.getInt(KEY_VOICE_ASSIST_MODE, VOICE_ASSIST_PAUSE);
+        return mode == VOICE_ASSIST_DUCK ? VOICE_ASSIST_DUCK : VOICE_ASSIST_PAUSE;
+    }
+
+    public static void voiceAssistMode(int value) {
+        Prefers.put(KEY_VOICE_ASSIST_MODE, value == VOICE_ASSIST_DUCK ? VOICE_ASSIST_DUCK : VOICE_ASSIST_PAUSE);
     }
 
     /**
@@ -646,6 +694,8 @@ public class ChatConfig {
             object.put(KEY_NOTIFY, notifyOnPlay());
             object.put(KEY_AUTO_PLAY_VOICE, autoPlayVoice());
             object.put(KEY_NO_AUTO_VOICE_FULLSCREEN, noAutoVoiceFullscreen());
+            object.put(KEY_VOICE_ASSIST, voiceAssist());
+            object.put(KEY_VOICE_ASSIST_MODE, voiceAssistMode());
             object.put(KEY_TONE, msgTone());
             object.put(KEY_TONE_KIND, tone());
             object.put(KEY_MUTE_FULLSCREEN, muteFullscreen());
@@ -770,7 +820,8 @@ public class ChatConfig {
      */
     public static List<String> serverCandidates() {
         String base = normalizeServer(server());
-        if (base.isEmpty()) base = DEFAULT_SERVER;
+        // 交流地址为空（默认安装、没录快捷码）= 交流模块没启用：不给任何候选，别悄悄连默认服务器
+        if (base.isEmpty()) return new ArrayList<>();
         LinkedHashSet<String> out = new LinkedHashSet<>();
         out.add(base);
         String host = stripScheme(base);

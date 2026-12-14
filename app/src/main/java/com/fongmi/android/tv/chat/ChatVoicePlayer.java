@@ -57,6 +57,8 @@ public class ChatVoicePlayer {
     private volatile boolean chaining;
     /** 有正在进行的播放意图（含下载 / 解码中）且尚未结束，供「再点一次就停」判断 */
     private volatile boolean active;
+    /** 当前这一串是不是「收到新消息自动播放」发起的（辅助开关只在自动播放链路避让影片声音） */
+    private volatile boolean autoAssisting;
     private int failStreak;
     private volatile ChatMessage current;
     private volatile WeakReference<ChainListener> chainListener;
@@ -81,6 +83,8 @@ public class ChatVoicePlayer {
 
     /** sep=true 表示这条是自动播放的：开播前先响一声启麦音，再直接播语音 */
     private void play(ChatMessage m, boolean sep) {
+        // 手动点播会顶掉正在进行的自动播放：先把辅助避让收掉，再开新的
+        if (!sep) endAutoAssist();
         token.incrementAndGet();
         resetChain();
         playInternal(m, sep);
@@ -108,7 +112,24 @@ public class ChatVoicePlayer {
             }
         }
         // play() 内部会再次取 chain 锁，所以必须放在锁外调用，避免与其它播放入口互相等待
-        if (!chainingNow) play(m, true); // 自动播放：先响一声启麦音，再直接播语音
+        if (!chainingNow) {
+            beginAutoAssist(); // 辅助开关：自动播放开始前让播放页避让影片声音
+            play(m, true);     // 自动播放：先响一声启麦音，再直接播语音
+        }
+    }
+
+    /** 自动播放开始：辅助开关没开就完全不进这套状态，别发半套事件 */
+    private void beginAutoAssist() {
+        if (!ChatConfig.voiceAssist() || autoAssisting) return;
+        autoAssisting = true;
+        ChatEvent.voiceAssistStart();
+    }
+
+    /** 自动播放结束：无论成功/失败/被 stop 都要调，保证播放页一定能恢复 */
+    private void endAutoAssist() {
+        if (!autoAssisting) return;
+        autoAssisting = false;
+        ChatEvent.voiceAssistEnd();
     }
 
     /** 只停手动连播，不动「自动播放语音」的单条播放：切后台时全局自动播放仍按开关继续 */
@@ -123,6 +144,7 @@ public class ChatVoicePlayer {
      * 因 mine 字段没落库而被误当成别人的语音播出来。播完自动收尾，再点当前这条即停止。
      */
     public void playChain(List<ChatMessage> queue) {
+        endAutoAssist(); // 手动连播顶掉自动播放，先恢复影片
         token.incrementAndGet();
         ChatMessage first;
         // 清空 + 填充 + 置 chaining 必须在同一个同步块内完成：
@@ -307,6 +329,7 @@ public class ChatVoicePlayer {
                 // 单条播放结束：清掉状态，下次点同一条能正常重播，不会被误当作「再点一次就停」
                 active = false;
                 current = null;
+                endAutoAssist(); // 自动播放那一条播完了，播放页恢复影片
                 return;
             }
             failStreak = ok ? 0 : failStreak + 1;
@@ -340,6 +363,7 @@ public class ChatVoicePlayer {
     public void stop() {
         token.incrementAndGet();
         resetChain();
+        endAutoAssist(); // 中途被停掉也要恢复影片，别让视频一直暂停 / 低音量
         main.post(this::release);
     }
 

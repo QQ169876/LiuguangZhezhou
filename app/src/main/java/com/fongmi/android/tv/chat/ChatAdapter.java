@@ -329,6 +329,8 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         float density = h.itemView.getResources().getDisplayMetrics().density;
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
+        // 自己发的再加一圈同色系细描边：颜色之外多一重轮廓差异，不引入新色相
+        if (mine) bg.setStroke(Math.max(1, (int) density), lighten(color, 55));
         // 语音做成胶囊形圆角条（微信式），其余消息保持普通圆角
         bg.setCornerRadius((voice ? 22 : 12) * density);
         h.bubble.setBackground(bg);
@@ -386,7 +388,12 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
      * 方便在列表里一眼找到「分享配置 / 分享影视 / 分享剧集 / 语音 / 附件」。
      * 语音再叠一层「已听 / 未播」状态（马先生 2026-12-04）：已听完沿用原来的深蓝，
      * 没播过的用同色系亮一档的蓝，显眼但不引入新色相，不会和紫 / 橙 / 青 / 玫红那几组撞色，
-     * TV 大屏上靠明度差也一眼分得清。自己发的用同色系亮一档，保留一点归属差异。
+     * TV 大屏上靠明度差也一眼分得清。
+     * 归属区分（马先生 2026-12-14）：在原有「按类型着色 + 左右分栏」的基础上，
+     * 自己发的用同色系提亮一档（不照搬微信绿色、不引入新色相），别人发的用原色。
+     * 提亮幅度从 26 提到 40 —— 原来那 10% 明度差在电视上几乎看不出来；
+     * 40 各类型都仍留在自己的色系内，也不会把「语音未播」顶成发白。
+     * 颜色之外，applyAlign 再给自己发的气泡加一圈细描边，色弱 / 远距离也分得清。
      */
     private static int bubbleColor(String kind, String plain, boolean mine, boolean unplayed) {
         int base;
@@ -404,7 +411,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         } else {
             base = Color.parseColor("#FF3A4049");           // 深灰：普通文字
         }
-        return mine ? lighten(base, 26) : base;
+        return mine ? lighten(base, 40) : base;
     }
 
     /** 剧集 vs 影视：分享 payload 带 type 优先；旧消息没带就按片名里的季/集/全集等特征认 */

@@ -242,15 +242,27 @@ public class SyncManager {
             if (SystemClock.elapsedRealtime() < quietUntil.get()) return;
             String url = WebDavSetting.getFileUrl();
             String stamp;
+            String mainStamp = "";
             try {
-                stamp = WebDav.stamp(url);
+                // 登录态拆到独立 spider.json 后两个文件都得探：只探主文件的话，
+                // 别的设备改了登录态而主文件没变，这边 stamp 不变就永远不触发同步。
+                // 拼成一个字符串存进原有的单一 stamp 槽，不新增配置键；
+                // 老版本存的单个 stamp 天然不等于新组合，会多触发一次同步后自动对齐。
+                mainStamp = WebDav.stamp(url);
+                String spider = "";
+                try {
+                    spider = WebDav.stamp(WebDavSetting.getSpiderFileUrl());
+                } catch (Throwable ignored) {
+                    // spider 文件还没建 / 探测失败：不当成失败，按主文件单独判
+                }
+                stamp = mainStamp + "|" + spider;
             } catch (Throwable e) {
                 // 探测失败（网络抖动 / 服务器不支持 PROPFIND 属性）：不惊动用户，也不算进
                 // 「连续失败」把自动同步关掉，等下一轮；真要查有 DebugLog 一行。
                 DebugLog.d("Sync", "周期巡检探测跳过：" + describe(e));
                 return;
             }
-            if (stamp.isEmpty()) {
+            if (mainStamp.isEmpty()) {
                 // 服务器没给 ETag / 修改时间：退化成低频完整同步，别 30 秒白跑一趟
                 if (System.currentTimeMillis() - lastFallback.get() < POLL_FALLBACK_GAP) return;
                 lastFallback.set(System.currentTimeMillis());
@@ -594,6 +606,23 @@ public class SyncManager {
         // 文件在、内容却读不出来（多半是服务器覆盖写不截断留下的旧尾巴）：
         // 不能当成「文件不存在」静默回退成空数据，更不能拿空数据去合并、再把空文件写回云端。
         if (remote != null && remoteData == null) throw unreadable(remote);
+        // salvage 从半截文件救回的这份丢了尾部数据：只拿它当「读到的远端」参与合并，
+        // 绝不把它（或由它主导的 merged）整份写回云端、也不写成本机基线 —— 否则残缺版被
+        // 固化成共同祖先，apply() 下一轮会按「云端没了跟着删」把本机记录清掉
+        // （2026-12-14 同步后播放记录丢失的根因链路）。本机 local 会由 merge() 把缺的补回来。
+        boolean remoteSalvaged = remoteData != null && remoteData.isSalvaged();
+        if (remoteSalvaged) DebugLog.d("Sync", "云端文件是抢救出的残缺版：本轮只读不写云端、不写基线");
+        // 登录态独立同步：老版主文件里还带 spider 的话先迁到 spider.json，再单独三方合并。
+        // 这条链路自己管自己的基线与写回，不参与主文件的 merge / guardLocalLoss。
+        // 迁移刚写完 spider.json 与本轮基线，紧接着再跑 sync() 会把「基线里有、本机没有」的
+        // 键当成云端删除而清掉（自己抵销自己），所以本轮跳过独立同步，下一轮三方状态自然一致。
+        // 抢救出的残缺版不迁。
+        boolean legacySpider = remoteData != null && remoteData.getData() != null
+                && !remoteData.getData().getSpider().isEmpty();
+        int adopt = remoteData != null && !remoteSalvaged
+                ? SpiderSync.adoptFrom(remoteData) : SpiderSync.ADOPT_NONE;
+        boolean legacySpiderPending = legacySpider && adopt == SpiderSync.ADOPT_RETRY;
+        if (adopt == SpiderSync.ADOPT_NONE) SpiderSync.sync(writeBack && !remoteSalvaged);
         WebDavData baseData = readBaseline();
         WebDavData localData = participate(false, bookRecord, bookFavorite);
         if (remoteData == null) remoteData = baseData == null ? WebDavData.empty() : WebDavData.from(baseData.toJson());
@@ -602,8 +631,16 @@ public class SyncManager {
         absorb(merged, bookRecord, bookFavorite); // 拉下来/推上去的都归当前同步标识
         boolean changed = apply(merged, localData);
         merged.setTime(System.currentTimeMillis());
-        if (writeBack) save(url, merged);
-        else writeBaseline(WebDavData.from(trim(merged))); // 不写云端，但本机基线要跟上
+        if (remoteSalvaged) {
+            // 残缺版远端：只落本机，不碰云端也不碰基线。下一次云端被别的设备写正常后再正常同步。
+            DebugLog.d("Sync", "抢救版远端：跳过写回云端与基线，只落本机");
+        } else if (writeBack && !legacySpiderPending) save(url, merged);
+        // 老格式迁移没做成（含探测失败）：保住云端那份带 spider 的主文件，
+        // 旧版客户端还能读、下轮还能重迁
+        else {
+            SpiderSync.strip(merged); // 基线也不带 spider（独立文件自己管自己的基线）
+            writeBaseline(WebDavData.from(trim(merged))); // 不写云端，但本机基线要跟上
+        }
         Owner.save(Owner.DAV, Owner.RECORD, bookRecord);
         Owner.save(Owner.DAV, Owner.FAVORITE, bookFavorite);
         notifyDataChanged();
@@ -621,6 +658,25 @@ public class SyncManager {
         // 云端原来那套（含别的账号留下的）会被整个换掉，不是把本机数据并进去。
         // 三项源照旧不上传（participate 里 withoutSources），本机正在用的源不受影响。
         WebDavData localData = participate(true, bookRecord, bookFavorite);
+        // 向下兼容闸门：老版客户端还在往主 sync.json 里写带 spider 的单文件。
+        // 无登录态的新版设备直接整份覆盖会把那份老登录态抹掉、再 PUT 一个空 spider.json，
+        // 旧设备下轮判「云端删了」就不再回传 → 永久丢失。先读一次云端主文件把老登录态迁走：
+        // 迁移成功（或云端本来就是新格式）才照常覆盖；探测瞬断导致没做成时，本轮不写云端，
+        // 保住旧版还能读的那份，下轮重来。
+        String oldMain = null;
+        try {
+            oldMain = WebDav.get(WebDavSetting.getFileUrl());
+        } catch (Exception ignored) {
+            // 读不到云端：不让「上传」被卡死，按下面保守路径（本轮不覆盖云端）处理
+        }
+        WebDavData oldData = oldMain == null ? null : WebDavData.from(oldMain);
+        boolean legacySpider = oldData != null && oldData.getData() != null && !oldData.getData().getSpider().isEmpty();
+        int adopt = oldData == null ? SpiderSync.ADOPT_RETRY : SpiderSync.adoptFrom(oldData);
+        // 云端主文件读不到、或老格式迁移没做成：都可能还有旧版登录态在云端，本轮不覆盖
+        if (adopt == SpiderSync.ADOPT_RETRY || (legacySpider && adopt != SpiderSync.ADOPT_DONE)) {
+            DebugLog.d("Sync", "上传：老版主文件里的登录态还没迁成，本轮保留云端不动，下轮再试");
+            return "老版登录态迁移中，本次上传已跳过，请稍后重试";
+        }
         // 唯一例外：本机比上次基线少了大批记录时先问一句「是不是你删的」，防误删把云端清空；
         // 用户确认（或数量不大）就照常整份覆盖，这条不是合并，是安全确认。
         guardLocalLoss(localData, localData, readBaseline(), bookRecord, bookFavorite, () -> push(null));
@@ -628,6 +684,7 @@ public class SyncManager {
         localData.setTime(System.currentTimeMillis());
         DebugLog.d("Sync", "本机覆盖云端：整份写回，设置 " + localData.getPrefers().size() + " 项、记录 " + localData.getData().getHistory().size() + " 条、收藏 " + localData.getData().getKeep().size() + " 条");
         save(WebDavSetting.getFileUrl(), localData);
+        SpiderSync.push(); // 登录态独立整份覆盖
         Owner.save(Owner.DAV, Owner.RECORD, bookRecord);
         Owner.save(Owner.DAV, Owner.FAVORITE, bookFavorite);
         return getSummary(localData);
@@ -650,6 +707,14 @@ public class SyncManager {
         // 「云端覆盖本机」是整库清空再填入：云端文件合法却一条数据都没有时，
         // 十有八九是别的设备写坏/写空的，先把本机数据保住，别让用户点一下就全没了。
         if (WebDavData.noMedia(remoteData) && localHasData()) throw new Exception(ResUtil.getString(R.string.webdav_remote_blank));
+        // salvage 救回的是丢了尾部的残缺版：拿它整库清空再填入 = 把本机记录直接换成缺几条的版本，
+        // 比 noMedia 更隐蔽。宁可拒绝这次覆盖，等云端被写正常或改用普通同步（三方合并会由基线补齐）。
+        if (remoteData.isSalvaged()) throw new Exception(ResUtil.getString(R.string.webdav_corrupt));
+        // 老版主文件里带 spider：先迁到独立文件，下面 pull() 才拿得到。
+        // 迁移没做成（探测瞬断 / PUT 失败）时，本轮不写回主文件 —— 保留云端那份带 spider 的
+        // 老格式，旧版客户端还能读，下一轮也有机会重迁。否则 strip 后老登录态就永久没了。
+        boolean legacySpider = remoteData.getData() != null && !remoteData.getData().getSpider().isEmpty();
+        int adopt = SpiderSync.adoptFrom(remoteData);
         // 记录/收藏跟着账号走：云端那份先按「站点key+视频id」收成一条，挂到当前源名下
         remoteData.getData().setHistory(accountHistory(remoteData.getData().getHistory()));
         remoteData.getData().setKeep(accountKeep(remoteData.getData().getKeep()));
@@ -657,7 +722,8 @@ public class SyncManager {
         JSONObject bookFavorite = Owner.load(Owner.DAV, Owner.FAVORITE);
         List<Config> sources = localSources(); // 三项源：全清之前抄下来，完事原样放回
         clearLocal();                          // 以账号为基准：本机可同步数据整库清空
-        insertAll(remoteData);                 // 云端这份整份填进来
+        insertAll(remoteData);                 // 云端这份整份填进来（不含 spider，登录态走下面独立文件）
+        if (adopt != SpiderSync.ADOPT_RETRY) SpiderSync.pull(); // 迁移没做成时别动登录态
         AppDatabase.get().getConfigDao().insertOrUpdate(sources);
         Star.merge(remoteData.getData().getStar()); // 演员表已清空，这里就是整份替换（不是并集）
         // 云端这份里可能还留着旧版本上传的源数据，写回去时顺手清掉，别让它在云端反复来回传
@@ -667,9 +733,11 @@ public class SyncManager {
         absorb(remoteData, bookRecord, bookFavorite); // 云端这份就是当前同步标识的
         Owner.save(Owner.DAV, Owner.RECORD, bookRecord);
         Owner.save(Owner.DAV, Owner.FAVORITE, bookFavorite);
+        SpiderSync.strip(remoteData); // 老版云端主文件里带的 spider 已迁到独立文件，基线别再收
         writeBaseline(remoteData);
         remoteData.setTime(System.currentTimeMillis());
-        save(url, remoteData);
+        // 老格式迁移失败就不写回云端主文件：保住旧版客户端还能读的那份带 spider 的数据
+        if (!(legacySpider && adopt == SpiderSync.ADOPT_RETRY)) save(url, remoteData);
         notifyDataChanged();
         reload();
         DebugLog.d("Sync", "云端覆盖本机：整库清空再填入，设置 " + remoteData.getPrefers().size() + " 项、记录 " + remoteData.getData().getHistory().size() + " 条、收藏 " + remoteData.getData().getKeep().size() + " 条");
@@ -730,6 +798,9 @@ public class SyncManager {
     }
 
     private static void save(String url, WebDavData data) throws Exception {
+        // 登录态拆到独立 spider.json（马先生 2026-12-14）：主文件不再带这个 82% 体积的大字段。
+        // strip 只清内存里这份的 spider 引用，不动本机 SpiderVault 已落盘的登录态。
+        SpiderSync.strip(data);
         String json = trim(data);
         WebDav.put(url, json);
         writeBaseline(WebDavData.from(json));
@@ -875,11 +946,10 @@ public class SyncManager {
         merged.getData().setSite(mergeList(backup(base).getSite(), backup(local).getSite(), backup(remote).getSite(), SyncManager::key, (a, b) -> a));
         merged.getData().setLive(mergeList(backup(base).getLive(), backup(local).getLive(), backup(remote).getLive(), SyncManager::key, (a, b) -> a));
         merged.setPrefers(mergeMap(backup(base).getPrefers(), backup(local).getPrefers(), backup(remote).getPrefers()));
-        // 网盘/影视站扫码登录态（cookie + jar 自存的 spider）都参与双向同步：
-        // 633 起 spider 就随 Backup 上传，但 merge 一直漏合、insertAll 又被 723 删掉落盘，等于 WebDAV 这条路从没真正同步过登录态。
-        // 这里按「谁变过听谁的，两边都变以本机为准」合并 spider（与 cookie 同一套规则），restore/局域网推送两路本来就带，补齐这最后一路。
+        // 网盘扫码登录态（cookie）按「谁变过听谁的」合并。
+        // jar 自存的 spider 已拆到独立 spider.json（SpiderSync，马先生 2026-12-14），不再走主文件三方合并，
+        // 免得那个 82% 体积的大字段又把整份主文件拖进「写断 → 抢救丢尾部 → 连累记录」的老链路。
         merged.getData().setCookies(mergeCredential(backup(base).getCookies(), backup(local).getCookies(), backup(remote).getCookies()));
-        merged.getData().setSpider(mergeCredential(backup(base).getSpider(), backup(local).getSpider(), backup(remote).getSpider()));
         Map<String, String> remoteCache = remote == null ? null : remote.getCache();
         Map<String, String> localCache = local == null ? null : local.getCache();
         if (remoteCache != null && !remoteCache.isEmpty()) merged.setCache(remoteCache);
@@ -1135,6 +1205,27 @@ public class SyncManager {
         }
     }
 
+    /**
+     * 云端差异删除达到批量规模时，在后台同步线程上等用户表态（马先生 2026-12-14 定）：
+     * 同意「仍然删除」→ true，拒绝 / 没界面 / 超时 → false（这趟不删，由调用方把记录救回）。
+     * 与 guardLocalLoss 的 waitAnswer 同款，但只问一次、不消费 SyncGuard.allow 的「已批准」标记
+     * —— 那一轮在本方法之前已经跑过，重复调会把刚点过的确认吃掉。
+     */
+    private static boolean waitDeleteAnswer(int historyDel, int keepDel) {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean approved = new AtomicBoolean(false);
+        SyncGuard.ask(historyDel, keepDel, () -> {
+            approved.set(true);
+            latch.countDown();
+        }, latch::countDown);
+        try {
+            return latch.await(ANSWER_TIMEOUT, TimeUnit.SECONDS) && approved.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
     /** 上次同步时本机有、现在本机没有了的观看记录 */
     /**
      * 上次同步时本机有、现在本机没有了的观看记录。
@@ -1191,9 +1282,21 @@ public class SyncManager {
         for (History item : o.getHistory()) if (!historyKeys.contains(key(item))) delHistory.add(item);
         List<Keep> delKeep = new ArrayList<>();
         for (Keep item : o.getKeep()) if (!keepKeys.contains(key(item))) delKeep.add(item);
-        // 云端那份没了 → 本机跟着删，这是同步的正常结果，不问（SyncGuard 只管「本机删→云端删」）
-        deleteHistoryKeep(delHistory, delKeep);
-        DebugLog.d("Sync", "doSync 落库：记录 " + m.getHistory().size() + " 条、收藏 " + m.getKeep().size() + " 条；云端没了跟着删掉 " + delHistory.size() + " 条记录、" + delKeep.size() + " 条收藏");
+        // 云端那份没了 → 本机跟着删，本是同步的正常结果。但 2026-12-14 定位到：云端被写成
+        // 半截 / 兜底抢救出残缺版时，这批「云端没了」其实是数据损坏而非用户真删，
+        // 旧逻辑「不问」会直接把本机记录清掉。达到批量规模就走 SyncGuard 问一句，
+        // 不同意 / 没界面 / 超时一律不删；小批量（真删一两部）照旧直接删，不打扰。
+        int delCount = delHistory.size() + delKeep.size();
+        boolean approved = delCount == 0 || !SyncGuard.risky(delCount, o.getHistory().size() + o.getKeep().size())
+                || waitDeleteAnswer(delHistory.size(), delKeep.size());
+        if (!approved) {
+            // 没获准删：把这批补回 merged，云端（写回时）与本机都保住，不让它按「云端少了」再删一次
+            restore(merged, delHistory, delKeep);
+            DebugLog.d("Sync", "云端差异删除被守卫拦下：" + delCount + " 条已救回，不落库删除");
+        } else {
+            deleteHistoryKeep(delHistory, delKeep); // 小批量或用户已确认，正常删
+        }
+        DebugLog.d("Sync", "doSync 落库：记录 " + m.getHistory().size() + " 条、收藏 " + m.getKeep().size() + " 条；云端没了跟着删掉 " + (approved ? delCount : 0) + " 条记录/收藏");
         for (Config item : o.getConfig()) {
             if (configKeys.contains(key(item))) continue;
             if (item.isSource()) continue;
@@ -1249,7 +1352,7 @@ public class SyncManager {
         }
         applyPrefers(merged.getPrefers(), backup(local).getPrefers());
         CookieStore.apply(merged.getData().getCookies());
-        SpiderVault.apply(merged.getData().getSpider());
+        // jar 登录态（spider）已由 SpiderSync 独立落地，主文件不再带它
         // ConfigCache 不从同步数据落盘：源缓存跟本机当前源绑定，别台的缓存对本机无用
         return configChanged;
     }
@@ -1326,10 +1429,8 @@ public class SyncManager {
             Prefers.put(entry.getKey(), entry.getValue());
         }
         CookieStore.apply(backup.getCookies());
-        // 网盘/影视站 jar 自存的登录态（SpiderVault）跟着云端一起落盘：与 Cookie 一样，扫一次码几台设备都能用。
-        // 723 曾因「跟本机点播源绑定」把它从这条整份替换路径删掉，但 restore（本地备份恢复）和局域网推送两路一直带，
-        // 只有 WebDAV 这条路缺，导致换设备后 jar 登录态要重扫。按马先生要求恢复。
-        SpiderVault.apply(backup.getSpider());
+        // jar 自存的登录态（spider）已拆到独立 spider.json，由 SpiderSync.pull() 单独落地；
+        // 这里主文件的 backup 里已不带 spider，别再动本机 SpiderVault。
         // ConfigCache 仍不落盘：源缓存跟本机当前源绑定，别台的缓存对本机无用
     }
 

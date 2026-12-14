@@ -60,11 +60,13 @@ public class ShortcutConfig {
         final List<String> vod;
         final List<String> live;
         final List<String> sync;
+        final List<String> chat;
 
-        Item(List<String> vod, List<String> live, List<String> sync) {
+        Item(List<String> vod, List<String> live, List<String> sync, List<String> chat) {
             this.vod = vod;
             this.live = live;
             this.sync = sync;
+            this.chat = chat;
         }
     }
 
@@ -185,10 +187,14 @@ public class ShortcutConfig {
                 List<String> vod = values(obj, "vod", "url");
                 List<String> live = values(obj, "live");
                 List<String> sync = values(obj, "sync", "moon", "site");
+                // chat=交流功能服务器地址（马先生 2026-12-14）：录入快捷码时匹配填入，
+                // APP 默认安装交流地址留空；远端没写这个字段就沿用内置那份（不臆造地址）。
+                List<String> chat = values(obj, "chat", "chat_server");
                 next.put(code, new Item(
                         vod.isEmpty() && base != null ? base.vod : expand(vod),
                         live.isEmpty() && base != null ? base.live : expand(live),
-                        sync.isEmpty() && base != null ? base.sync : expand(sync)));
+                        sync.isEmpty() && base != null ? base.sync : expand(sync),
+                        chat.isEmpty() && base != null ? base.chat : chat));
                 ++ok;
             }
             if (ok == 0) return false;
@@ -258,9 +264,11 @@ public class ShortcutConfig {
 
     private static Map<String, Item> defaults() {
         Map<String, Item> map = new LinkedHashMap<>();
-        map.put("520", new Item(expand(list(DEFAULT_DIRECT)), expand(list(DEFAULT_DIRECT)), expand(list(DEFAULT_SYNC))));
-        map.put("521", new Item(expand(list("https://ok.169876.us.kg/sub/3")), expand(list(DEFAULT_DIRECT)), expand(list(DEFAULT_SYNC))));
-        map.put("6669", new Item(expand(list("https://ok.169876.us.kg/sub/pg18")), expand(list(DEFAULT_DIRECT)), expand(list(DEFAULT_SYNC))));
+        // 内置兜底不带 chat：APP 默认安装交流服务器地址留空，只有拉到远端配置 / 录入快捷码才填
+        List<String> noChat = new ArrayList<>();
+        map.put("520", new Item(expand(list(DEFAULT_DIRECT)), expand(list(DEFAULT_DIRECT)), expand(list(DEFAULT_SYNC)), noChat));
+        map.put("521", new Item(expand(list("https://ok.169876.us.kg/sub/3")), expand(list(DEFAULT_DIRECT)), expand(list(DEFAULT_SYNC)), noChat));
+        map.put("6669", new Item(expand(list("https://ok.169876.us.kg/sub/pg18")), expand(list(DEFAULT_DIRECT)), expand(list(DEFAULT_SYNC)), noChat));
         return map;
     }
 
@@ -300,5 +308,20 @@ public class ShortcutConfig {
         String url = resolve(item.sync);
         if (url.isEmpty() || url.equals(MoonSetting.getUrl())) return;
         MoonSetting.putUrl(url);
+    }
+
+    /**
+     * 交流功能服务器地址（马先生 2026-12-14 定）：**远端地址优先** —— 录入快捷码时先用
+     * 远端 kuaijie.json 的 chat 字段；网络不通 / 拉不到远端配置 / 该码没配 chat 时，
+     * **仍要填入内置默认地址**，不能让快捷码录完交流地址还是空的（快捷录入是给自己人用的，
+     * 没网也得配好）。APP 默认安装交流地址留空，只有录快捷码（或用户自己填）才落地址。
+     * 不做域名平替探活：交流地址由 ChatConfig 自己按 normalizeServer / 测速择优处理。
+     */
+    public static String chat(String text) {
+        Item item = table.get(text == null ? "" : text.trim());
+        if (item == null) return "";
+        if (item.chat != null && !item.chat.isEmpty()) return item.chat.get(0);
+        // 远端没给（含缓存/内置默认都是空）：按自己人的内置默认地址兜底，保证离线也能配上
+        return com.fongmi.android.tv.chat.ChatConfig.DEFAULT_SERVER;
     }
 }

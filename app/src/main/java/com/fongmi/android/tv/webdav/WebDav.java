@@ -217,19 +217,28 @@ public class WebDav {
 
     /**
      * 补救写：尽力把上一版内容放回去，失败也只能算了，真正的错误由调用方抛。
-     * ⚠️ 只放**完整**的那份：回读到的旧内容可能是「写了一半的半截 JSON」，放回去等于把损坏
-     * 固化在云端，下次同步又读到它、又报「云端同步文件损坏」、又冷却，一直在原地打转
-     * （2026-12-13 那份 32 万字符的 sync.json 就是这么留下来的）。不完整就宁可让云端
-     * 文件不存在：404 会被当成首次同步，下一轮正常用本机数据整份重建。
+     * ⚠️ 只放**主体能解析出来**的那份：回读到的旧内容可能是「写了一半的半截 JSON」，
+     * 放回去等于把损坏固化在云端，下次同步又读到它、又报「云端同步文件损坏」、又冷却，
+     * 一直在原地打转（2026-12-13 那份 32 万字符的 sync.json 就是这么留下来的）。
+     *
+     * 但不能拿 isComplete() 卡「有没有尾巴」：这台服务器 PUT 覆盖写不截断，回读到的
+     * 常常正是「合法 JSON + 上一版残留尾巴」，isComplete 判 false 会把数据完整的一份也扔掉，
+     * DELETE 之后云端直接 404，下一轮用残缺数据重建 → 播放记录丢失（2026-12-14 定位）。
+     * 改用 canRestore()（走 from() 的解析路径）：带尾巴的截首个对象、被截断的 salvage 都算
+     * 可用，照样放回；只有连 salvage 都救不回的真·半截才拒绝，宁可让云端文件不存在，
+     * 下一轮当首次同步用本机数据整份重建。
      */
     private static void restore(String url, String previous) {
         if (previous == null) return;
-        if (!WebDavData.isComplete(previous)) {
-            DebugLog.d("Sync", "回读内容不完整，不放回云端（避免把损坏文件固化）");
+        if (!WebDavData.canRestore(previous)) {
+            DebugLog.d("Sync", "回读内容解析不出主体，不放回云端（避免把损坏文件固化）");
             return;
         }
         try {
-            putWithFolder(url, previous);
+            // 放回去的必须是「截干净尾巴」的那份：直接把带尾巴的原文 PUT 上去，
+            // 服务器不截断只会又叠一层旧字节，尾巴越来越长。from() 已解出干净主体。
+            WebDavData data = WebDavData.from(previous);
+            putWithFolder(url, data == null ? previous : data.toJson());
         } catch (Exception ignored) {
         }
     }

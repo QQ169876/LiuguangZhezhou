@@ -48,7 +48,7 @@ public class SpiderVault {
 
     /** 这些是 App 自己的东西，跟登录态无关 */
     private static final List<String> SKIP_FILE = Arrays.asList(
-            "config_cache", "wallpaper", "webdav-baseline", "profileInstalled",
+            "config_cache", "wallpaper", "webdav-baseline", "webdav-spider-baseline", "profileInstalled",
             "profileinstaller_", "profileinstaller", "splitcompat", "baseline"
     );
 

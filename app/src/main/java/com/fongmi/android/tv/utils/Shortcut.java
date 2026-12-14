@@ -27,6 +27,11 @@ public class Shortcut {
         ShortcutConfig.moon(text);
     }
 
+    /** 快捷码对应的交流服务器地址（远端配置下发；APP 默认安装为空） */
+    public static String chat(String text) {
+        return ShortcutConfig.chat(text);
+    }
+
     /** 直播源 */
     public static String live(String text) {
         return ShortcutConfig.live(text);

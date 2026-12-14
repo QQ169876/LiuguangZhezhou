@@ -70,6 +70,9 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox autoVoiceBox;
     private CheckBox noVoiceFullBox;
     private TextView voiceHint;
+    private CheckBox voiceAssistBox;
+    private Button voiceAssistModeBtn;
+    private int pendingVoiceAssistMode;
     private CheckBox badgeBox;
     /** 锁屏界面显示语音键：仅手机端有，TV 端恒为 null，所有读写都要判空 */
     private CheckBox lockBox;
@@ -218,6 +221,18 @@ public class ChatSettingActivity extends AppCompatActivity {
         voiceHint = addHint(root, "");
         addButton(root, "试听「滋」一声（按上面选的音量）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep(pendingSepVolume));
         addHint(root, "自动播放的语音消息会先响一声短促的「启麦音」，然后直接播语音；连续播放时它就是两条语音之间的分隔，像对讲机换人说话。这声音取自真实对讲机「FS1200（建伍）」启麦音效（约 0.11 秒），不再是合成的纯音「滴」，在电视上也不刺耳。手动点开的语音不响。「光」与这一声「滋」二选一：语音消息开了自动播放就只出「滋」，没开自动播放（以及文字 / 图片消息）就只出「光」，一条消息绝不叠两声；连续语音之间也是这一声「滋」在分隔。音量在「消息通知设置」里的「间隔提示音音量大小」调整，默认 50%，选中即可回来试听；此音与其音量都不参与同步。别人发来的语音没播过时气泡是亮蓝色、小喇叭纯白，播完自动变回原来的深蓝；中途停止或下载失败会保持亮蓝，提醒接着听。自己发的语音不标未听，升级前的老消息也默认算已听完。");
+
+        // 辅助开关：全屏观影时语音和影片声音重合，打开后按所选方式避让，播完自动恢复
+        voiceAssistBox = addCheck(root, "自动播放语音时避让影片声音", ChatConfig.voiceAssist());
+        pendingVoiceAssistMode = ChatConfig.voiceAssistMode();
+        voiceAssistModeBtn = addButton(root, voiceAssistModeLabel(), v -> chooseVoiceAssistMode());
+        voiceAssistBox.setOnCheckedChangeListener((button, checked) -> {
+            if (refreshing) return;
+            updateVoiceAssistMode();
+            persistAll();
+        });
+        updateVoiceAssistMode();
+        addHint(root, "打开后，自动播放语音期间不再和影片声音重合，播完自动恢复。可选两种处理方式：①暂停视频——播语音时暂停影片，播完接着播；②压制声音——播语音时把影片音量降到原来的 20%，播完恢复原有音量。只对「自动播放语音」生效，手动点开语音不受影响；中途关掉开关、退出播放页或播放被中断都会恢复。这两项参与交流设置同步。");
         // 两级开关不是并列关系：总开关关时例外项无意义，置灰并明确说明，避免用户以为勾了就生效。
         // 另外「锁屏语音键」依赖这个总开关：关掉它就必须连带关闭锁屏键，否则功能会静默失效。
         autoVoiceBox.setOnCheckedChangeListener((button, checked) -> {
@@ -712,6 +727,8 @@ public class ChatSettingActivity extends AppCompatActivity {
         ChatConfig.notifyOnPlay(notifyBox.isChecked());
         ChatConfig.autoPlayVoice(autoVoiceBox.isChecked());
         ChatConfig.noAutoVoiceFullscreen(noVoiceFullBox.isChecked());
+        ChatConfig.voiceAssist(voiceAssistBox.isChecked());
+        ChatConfig.voiceAssistMode(pendingVoiceAssistMode);
         ChatConfig.msgTone(toneBox.isChecked());
         ChatConfig.tone(pendingTone);
         ChatConfig.sepVolume(pendingSepVolume);
@@ -807,6 +824,35 @@ public class ChatSettingActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** 辅助避让方式的选择弹窗：选中即落盘，与页面「改动即时生效」口径一致 */
+    private void chooseVoiceAssistMode() {
+        String[] labels = {"暂停视频（播完恢复播放）", "压制声音（降到原音量 20%，播完恢复）"};
+        int[] values = {ChatConfig.VOICE_ASSIST_PAUSE, ChatConfig.VOICE_ASSIST_DUCK};
+        int current = pendingVoiceAssistMode == ChatConfig.VOICE_ASSIST_DUCK ? 1 : 0;
+        new AlertDialog.Builder(this)
+                .setTitle("自动播放语音时如何处理影片声音")
+                .setSingleChoiceItems(labels, current, (d, which) -> {
+                    pendingVoiceAssistMode = values[which];
+                    persistAll();
+                    voiceAssistModeBtn.setText(voiceAssistModeLabel());
+                    d.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private String voiceAssistModeLabel() {
+        return "处理方式：" + (pendingVoiceAssistMode == ChatConfig.VOICE_ASSIST_DUCK
+                ? "压制声音（降到原音量 20%，播完恢复）" : "暂停视频（播完恢复播放）");
+    }
+
+    /** 辅助开关关时把方式选择置灰，打开时恢复可点 */
+    private void updateVoiceAssistMode() {
+        if (voiceAssistModeBtn == null) return;
+        voiceAssistModeBtn.setEnabled(voiceAssistBox.isChecked());
+        voiceAssistModeBtn.setText(voiceAssistModeLabel());
     }
 
     private void chooseChannel() {

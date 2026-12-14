@@ -25,6 +25,9 @@ public class WebDavData {
     @SerializedName("cache")
     private Map<String, String> cache;
 
+    /** 这份是 salvage 从半截文件里抢救出来的（丢了尾部），不参与 toJson、只作为「读到的远端」用 */
+    private transient boolean salvaged;
+
     public static WebDavData create() {
         WebDavData item = new WebDavData();
         item.version = 1;
@@ -152,6 +155,7 @@ public class WebDavData {
             if (item == null) continue;
             DebugLog.d("Sync", "云端同步文件被截断，抢救 " + head.length() + " 字符，丢弃尾部 "
                     + (json.length() - head.length()) + " 字符后解析成功");
+            item.salvaged = true;
             return item;
         }
         return null;
@@ -200,6 +204,21 @@ public class WebDavData {
     }
 
     /**
+     * 「能不能放回云端」的正确口径（马先生 2026-12-14 定位同步丢记录后定）：
+     * 用 {@link #from(String)} 走一遍真正的解析路径 —— 完整文件、带旧尾巴的文件（截首个对象）、
+     * 乃至被截断后 salvage 救回的那份，只要能解出带 data 的同步文件就算「主体可用」，可以放回。
+     *
+     * 不能沿用 isComplete()：这台 WebDAV PUT 覆盖写不截断，回读到的常是「一份合法 JSON +
+     * 上一版残留尾巴」，isComplete 会因「有尾巴」判 false，结果 restore() 把数据完整的一份
+     * 也拒绝放回，DELETE 之后云端文件直接 404 —— 下一轮以残缺数据重建，播放记录就丢了
+     * （2026-12-14 云端 39 条掉到 33 条、真丢 8 条老记录）。带旧尾巴本就是 from() 的设计场景。
+     * 只有连 salvage 都救不回（停在字符串里、括号补不齐）才返回 false，那种才该拒放。
+     */
+    public static boolean canRestore(String json) {
+        return from(json) != null;
+    }
+
+    /**
      * 云端文件合法，但一条观看记录/收藏都没有：用来挡住「空云端整库覆盖本机」。
      * 只看记录/收藏，不看设置项——设备写空文件时往往还带着一堆偏好，
      * 按「全空」判断会漏，本机记录照样被 clearLocal() 清掉。
@@ -239,6 +258,11 @@ public class WebDavData {
 
     public void setData(Backup data) {
         this.data = data;
+    }
+
+    /** 这份是不是从半截文件抢救出来的（丢了尾部数据，不能当完整版写回云端 / 写基线） */
+    public boolean isSalvaged() {
+        return salvaged;
     }
 
     public Map<String, String> getCache() {

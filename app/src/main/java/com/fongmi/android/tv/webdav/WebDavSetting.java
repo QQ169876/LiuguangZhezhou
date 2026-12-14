@@ -12,6 +12,14 @@ public class WebDavSetting {
 
     public static final String FILE = "sync.json";
 
+    /**
+     * 点播源 jar 登录态（spider）独立文件（马先生 2026-12-14 定）：
+     * 原本跟全部同步数据挤在 sync.json 里，它占 82% 体积、又是 jar 随时改写的不可控内容，
+     * 一写断就牵连整份文件不可信、连累记录/收藏丢失。单独拆出来后主文件降到约 1/5，
+     * 故障被隔离在这个文件里。见 SpiderSync。
+     */
+    public static final String SPIDER_FILE = "spider.json";
+
     /** 密钥登录：坚果云这类，账号填邮箱、密码填「应用密钥」（不是登录密码） */
     public static final int AUTH_KEY = 0;
     /** 用户名密码登录：自建 WebDAV（CloudDrive2 / AList / 群晖 / Apache 等） */
@@ -192,6 +200,11 @@ public class WebDavSetting {
 
     public static String getFileUrl() {
         return getFolderUrl().concat(FILE);
+    }
+
+    /** 登录态独立文件地址（与主同步文件同目录） */
+    public static String getSpiderFileUrl() {
+        return getFolderUrl().concat(SPIDER_FILE);
     }
 
     /**

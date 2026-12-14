@@ -25,7 +25,7 @@ public class ChatEvent {
     private long seq;
     private long ts;
 
-    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD, REMOVE, CLEARED, VOICE_STATE }
+    public enum Type { CONNECTED, DISCONNECTED, CONFIG, MESSAGE, HISTORY, ACK, ERROR, UNREAD, REMOVE, CLEARED, VOICE_STATE, VOICE_ASSIST_START, VOICE_ASSIST_END }
 
     private ChatEvent(Type type) {
         this.type = type;
@@ -41,6 +41,22 @@ public class ChatEvent {
         ChatEvent e = new ChatEvent(Type.VOICE_STATE);
         e.id = id;
         EventBus.getDefault().post(e);
+    }
+
+    /**
+     * 自动播放语音开始 / 结束（马先生 2026-12-14 的辅助开关用）：
+     * 播放页据此按「暂停视频」或「压制声音」避让，结束时恢复。只在自动播放链路发，
+     * 手动点开语音不发，免得用户主动听一条语音也被暂停/降音量。
+     */
+    public static void voiceAssistStart() {
+        if (!ChatConfig.voiceAssist()) return;
+        EventBus.getDefault().post(new ChatEvent(Type.VOICE_ASSIST_START));
+    }
+
+    public static void voiceAssistEnd() {
+        // 结束事件无条件发：用户可能播到一半把辅助开关关了，此时也必须让播放页恢复，
+        // 否则视频会一直停在暂停 / 低音量。播放页自己看有没有挂起的状态，没有就忽略。
+        EventBus.getDefault().post(new ChatEvent(Type.VOICE_ASSIST_END));
     }
 
     /** 全部清理：交流页据此清屏、游标归零，首页角标一并归零 */

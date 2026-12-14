@@ -89,6 +89,8 @@ public class ChatActivity extends AppCompatActivity {
     private ChatVoicePlayer.ChainListener voiceChainListener;
     private Button voiceBtn;
     private ImageButton switchBtn;
+    /** TV 端图标型语音按钮：点一下开始录、再点一下停止发送（遥控器没有按住说话） */
+    private ImageButton tvVoiceBtn;
     // 手机端是小图标 ImageButton、TV 端是文字 Button，两者只用到 View.setVisibility
     private View sendBtn;
     private LinearLayoutManager layoutManager;
@@ -190,12 +192,15 @@ public class ChatActivity extends AppCompatActivity {
         recorder.cancel();   // 会删掉尚未移交的临时明文文件
         hideRecordOverlay();
         resetVoiceBtn();
+        updateTvVoiceBtn(false);
         cancelRecord = false;
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        // 蓝牙耳机可能进页面后才连上：回前台时重新判一次麦克风，顺手把语音图标放出来
+        if (tvVoiceBtn != null) tvVoiceBtn.setVisibility(ChatMic.available() ? View.VISIBLE : View.GONE);
         onEnterForeground();
     }
 
@@ -385,30 +390,30 @@ public class ChatActivity extends AppCompatActivity {
             bottom.addView(voiceBtn);
         }
 
-        // 附件/发送按钮分端处理（马先生 2026-12-02）：
-        // TV 保留文字按钮——遥控器焦点链把底栏当 TextView 串起来，且顺序是「输入→发送→附件」；
-        // 手机端改成小图标，与左侧「语音切换」同款，把省下的宽度让给文本输入框。
+        // 底栏小图标：两端都用 iconButton（马先生 2026-12-14 把 TV 的文字按钮也换成图标）。
+        // 手机端左侧另有「语音 / 键盘」切换键；TV 端语音键放在发送与附件中间，
+        // 遥控器焦点链按「输入框 → 发送 → 语音 → 附件」串成闭环。
         if (tv) {
-            Button attach = new Button(this);
-            attach.setId(View.generateViewId());
-            attach.setText("附件");
-            attach.setMinWidth(dp(52));
+            // TV 底栏也全用小图标（马先生 2026-12-14）：输入框 → 发送 → 语音 → 附件，
+            // 语音键夹在发送和附件中间。与手机端同款 40dp 方形图标按钮，焦点链按这个顺序串。
+            ImageButton attach = iconButton(R.drawable.ic_chat_attach, "附件");
             attach.setOnClickListener(v -> pickFile(false));
 
-            Button send = new Button(this);
-            send.setId(View.generateViewId());
-            send.setText("发送");
-            send.setMinWidth(dp(60));
+            ImageButton send = iconButton(R.drawable.ic_chat_send, "发送");
             send.setOnClickListener(v -> send());
-            LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            sendLp.setMargins(dp(4), 0, 0, 0);
-            send.setLayoutParams(sendLp);
             sendBtn = send;
-            // TV：输入框 → 发送 → 附件（输入完右一下即发送，不用先跨过附件）
+
+            // 接上蓝牙耳机（蓝牙 SCO / BLE 耳麦）后就可能具备麦克风，
+            // 检测不到输入设备时隐藏，但检测本身失败一律按可用处理，绝不因电视没麦克风而崩。
+            tvVoiceBtn = iconButton(R.drawable.ic_chat_voice, "语音消息");
+            tvVoiceBtn.setOnClickListener(v -> onTvVoiceClick());
+            tvVoiceBtn.setVisibility(ChatMic.available() ? View.VISIBLE : View.GONE);
+
             bottom.addView(send);
+            bottom.addView(tvVoiceBtn);
             bottom.addView(attach);
             root.addView(bottom);
-            setupTvFocus(channelView, more, manage, setting, list, input, attach, send);
+            setupTvFocus(channelView, more, manage, setting, list, input, attach, send, tvVoiceBtn);
         } else {
             ImageButton attach = iconButton(R.drawable.ic_chat_attach, "附件");
             attach.setOnClickListener(v -> pickFile(false));
@@ -421,7 +426,7 @@ public class ChatActivity extends AppCompatActivity {
             root.addView(bottom);
         }
         // 恢复最后一次的输入模式：与「最后所在频道」同一套本机记忆，语音/文字都按上次退出时的状态还原。
-        // TV 端没有语音按钮，applyVoiceMode() 会强制回落到文字模式，也不会读写这个键。
+        // TV 端没有手机那套「语音/文字」切换键，applyVoiceMode() 会强制回落到文字模式，也不会读写这个键。
         voiceMode = !tv && ChatConfig.inputVoiceMode();
         applyVoiceMode();
     }
@@ -471,7 +476,7 @@ public class ChatActivity extends AppCompatActivity {
         ChatConfig.inputVoiceMode(voiceMode);
     }
 
-    /** 把 voiceMode 落到 UI：进入页面恢复与点击切换共用一份显隐逻辑。TV 端没有语音按钮，恒为文字模式。 */
+    /** 把 voiceMode 落到 UI：进入页面恢复与点击切换共用一份显隐逻辑。TV 端没有手机那套切换键，恒为文字模式。 */
     private void applyVoiceMode() {
         if (voiceBtn == null || switchBtn == null || sendBtn == null || input == null) {
             voiceMode = false;
@@ -486,7 +491,7 @@ public class ChatActivity extends AppCompatActivity {
     }
 
     /**
-     * TV 遥控器：焦点高亮 + 明确的上下左右焦点链，进入页面默认聚焦消息列表（TV 无语音按钮）。
+     * TV 遥控器：焦点高亮 + 明确的上下左右焦点链，进入页面默认聚焦消息列表。
      *
      * 横向做成一圈闭环（马先生 2026-12-04，测试用户反馈「在输入框得一下拨到最顶上才碰得到设置 / 频道」）：
      *   频道 → 更多 → 管理 → 设置 → 输入框 → 发送 → 附件 →（回到）频道
@@ -495,8 +500,8 @@ public class ChatActivity extends AppCompatActivity {
      * 比向右绕一圈还快。上下链（设置 ↓ 列表 ↓ 输入框、输入框/发送/附件 ↑ 列表）原样保留，
      * 翻消息仍走原来的路径。手机端不走这个方法，触摸操作完全不受影响。
      */
-    private void setupTvFocus(TextView channel, ImageButton more, ImageButton manage, ImageButton setting, RecyclerView recycler, EditText edit, Button attach, Button send) {
-        View[] items = {channel, more, manage, setting, edit, attach, send};
+    private void setupTvFocus(TextView channel, ImageButton more, ImageButton manage, ImageButton setting, RecyclerView recycler, EditText edit, View attach, View send, View voice) {
+        View[] items = {channel, more, manage, setting, edit, attach, send, voice};
         for (View v : items) {
             v.setFocusable(true);
             v.setFocusableInTouchMode(true);
@@ -505,7 +510,7 @@ public class ChatActivity extends AppCompatActivity {
         }
         // 顶栏横向：频道 → 更多 → 管理 → 设置
         channel.setNextFocusRightId(more.getId());
-        channel.setNextFocusLeftId(attach.getId());   // 顶栏最左再往左：绕回底栏最右，闭环
+        channel.setNextFocusLeftId(attach.getId());   // 顶栏最左再往左：绕回底栏最右（附件），闭环
         more.setNextFocusLeftId(channel.getId());
         more.setNextFocusRightId(manage.getId());
         manage.setNextFocusLeftId(more.getId());
@@ -513,12 +518,14 @@ public class ChatActivity extends AppCompatActivity {
         setting.setNextFocusLeftId(manage.getId());
         setting.setNextFocusRightId(edit.getId());    // 顶栏最右再往右：绕回底栏输入框，闭环
         setting.setNextFocusDownId(recycler.getId());
-        // 底栏横向（TV 无语音：输入框 → 发送 → 附件，输入完右一下即发送）
+        // 底栏横向（输入框 → 发送 → 语音 → 附件，输入完右一下即发送）
         edit.setNextFocusLeftId(setting.getId());     // 底栏最左再往左：一下就到顶栏「设置」
         edit.setNextFocusRightId(send.getId());
         send.setNextFocusLeftId(edit.getId());
-        send.setNextFocusRightId(attach.getId());
-        attach.setNextFocusLeftId(send.getId());
+        send.setNextFocusRightId(voice.getId());
+        voice.setNextFocusLeftId(send.getId());
+        voice.setNextFocusRightId(attach.getId());
+        attach.setNextFocusLeftId(voice.getId());
         attach.setNextFocusRightId(channel.getId());  // 底栏最右再往右：绕回顶栏「频道」，闭环
         // 消息列表与上下栏互通
         recycler.setFocusable(true);
@@ -527,6 +534,7 @@ public class ChatActivity extends AppCompatActivity {
         edit.setNextFocusUpId(recycler.getId());
         attach.setNextFocusUpId(recycler.getId());
         send.setNextFocusUpId(recycler.getId());
+        voice.setNextFocusUpId(recycler.getId());
         // 默认焦点落在消息列表，遥控器上下即可翻看消息
         recycler.post(recycler::requestFocus);
     }
@@ -733,6 +741,52 @@ public class ChatActivity extends AppCompatActivity {
         else Toast.makeText(this, failMessage("消息", r), Toast.LENGTH_LONG).show();
     }
 
+    // ---------- TV 点击式语音（点一下开始录、再点一下停止发送） ----------
+
+    /**
+     * TV 遥控器没有「按住说话」：改成点击切换。点一下开录，再点一下停止并发送。
+     * 电视常年没内置麦克风，但接蓝牙耳机（SCO / BLE 耳麦）、USB 麦克风后能录；
+     * 每次点都重新查一次输入设备（蓝牙随时可能连上/断开），没有就给一句人话提示，
+     * 录音启动失败由 ChatRecorder 内部 catch 兜底返回 false，绝不因电视不支持麦克风而崩。
+     */
+    private void onTvVoiceClick() {
+        if (recorder.isRecording()) {
+            finishRecord(false);
+            updateTvVoiceBtn(false);
+            return;
+        }
+        if (TextUtils.isEmpty(channel)) {
+            Toast.makeText(this, "请先加入频道", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!ChatMic.available()) {
+            String tip = ChatMic.hasBluetoothMic()
+                    ? "已检测到蓝牙麦克风，请稍候再试" : "这台设备没有可用的麦克风，接上蓝牙耳机或麦克风后可发语音";
+            Toast.makeText(this, tip, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!hasRecordPermission()) {
+            requestRecord();
+            return;
+        }
+        cancelRecord = false;
+        if (recorder.start(this)) {
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "TV 语音：点击开录成功");
+            updateTvVoiceBtn(true);
+        } else {
+            // MediaRecorder 起不来（蓝牙 SCO 没建链、别的 App 占着麦克风等）：只提示，不崩
+            Toast.makeText(this, "无法启动录音，请确认蓝牙耳机已连接或关闭其它录音应用", Toast.LENGTH_SHORT).show();
+            updateTvVoiceBtn(false);
+        }
+    }
+
+    /** 录音中把图标换成「停止」含义（叠加选中态），结束时还原；TV 不显示手机那套浮层 */
+    private void updateTvVoiceBtn(boolean recording) {
+        if (tvVoiceBtn == null) return;
+        tvVoiceBtn.setSelected(recording); // 选中态由 selector_chat_focus 高亮，麦克风图标不变
+        tvVoiceBtn.setContentDescription(recording ? "停止并发送语音" : "语音消息");
+    }
+
     // ---------- 按住说话 ----------
 
     private boolean onVoiceTouch(View v, MotionEvent event) {
@@ -795,6 +849,7 @@ public class ChatActivity extends AppCompatActivity {
         File file = recorder.getOutput();
         int seconds = recorder.stop(); // stop() 会把文件所有权移交给这里，onDestroy 不会再删它
         resetVoiceBtn();
+        updateTvVoiceBtn(false); // TV 点击式录音收尾（含 60 秒自动结束）时还原图标选中态
         if (cancel || seconds <= 0) {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音：放弃发送 cancel=" + cancel + " 秒数=" + seconds + " auto=" + auto);
             if (file != null && file.exists()) file.delete();
