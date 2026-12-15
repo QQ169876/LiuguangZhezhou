@@ -109,6 +109,14 @@ public class ChatActivity extends AppCompatActivity {
                 if (vh instanceof ChatAdapter.VH) {
                     TextView t = ((ChatAdapter.VH) vh).text;
                     t.setText(String.format(java.util.Locale.US, "%.3f\u2033", remain / 1000f));
+                    // 列表重绑（新消息合并 / refreshVoice）会清掉 item 焦点，借这一拍补回来；
+                    // 但用户主动把焦点移到顶栏/底栏（list.findFocus() 为 null）时别抢回来（马先生 2026-12-15）
+                    if (com.fongmi.android.tv.utils.Util.isLeanback() && !vh.itemView.isFocused()) {
+                        // 焦点在顶/底栏（list.findFocus() 为 null）或用户翻到列表里别的条时不抢，
+                        // 只在列表内无焦点 / 焦点仍属当前播放条时补回来
+                        View f = list.findFocus();
+                        if (f == null || f == vh.itemView) vh.itemView.requestFocus();
+                    }
                 }
                 break;
             }
@@ -239,6 +247,15 @@ public class ChatActivity extends AppCompatActivity {
      * 频道可能在交流设置页被切换 / 同步落地，顺手对齐一次；列表本身保留，不做整表重建。
      */
     private void onEnterForeground() {
+        // 交流页是 REORDER_TO_FRONT|SINGLE_TOP 复用的：onNewIntent 不会重新 buildUI、不会重注册
+        // ChainListener；旧实例 onDestroy 还可能晚到把新页的 listener 抹掉。这里幂等补注册，
+        // 并重放「此刻正在播」的状态 —— 哪怕语音是在没开交流页时自动播起来的，进页也能接上
+        // 倒计时与聚焦（马先生 2026-12-15：TV 版/手机版都没有播放效果、没有自动聚焦）。
+        if (voiceChainListener != null) {
+            ChatVoicePlayer.get().setChainListener(voiceChainListener);
+            String playing = ChatVoicePlayer.get().playingId();
+            if (playing != null) voiceChainListener.onPlaying(playing);
+        }
         // 打开交流页就撤掉通知栏里挂着的交流消息：系统通知和提示音一样，
         // 都只是「用户不在交流界面」时提醒看新消息用的，人已经在这儿了就不该继续占着通知栏。
         com.fongmi.android.tv.utils.Notify.cancelChat();
@@ -293,9 +310,11 @@ public class ChatActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         EventBus.getDefault().unregister(this);
-        ChatVoicePlayer.get().setChainListener(null); // 播放器是单例，不能攥着已销毁的 Activity
+        ChatVoicePlayer.get().clearChainListener(voiceChainListener); // 只抹自己注册的，别误清新页的
         voiceChainListener = null;
         com.fongmi.android.tv.App.removeCallbacks(voiceTick); // 毫秒倒计时别跟着页面泄漏
+        com.fongmi.android.tv.App.removeCallbacks(focusTask); // TV 聚焦链也别跟着页面泄漏
+        focusTargetPos = -1;
         recordHandler.removeCallbacks(recordTick);
         recordTicking = false;
         recorder.cancel();
@@ -379,7 +398,7 @@ public class ChatActivity extends AppCompatActivity {
                 for (int i = 0; i < all.size(); i++) {
                     ChatMessage x = all.get(i);
                     if (x == m || (m.id != null && m.id.equals(x.id))) {
-                        list.smoothScrollToPosition(i);
+                        revealPlaying(i);
                         break;
                     }
                 }
@@ -391,6 +410,8 @@ public class ChatActivity extends AppCompatActivity {
                 com.fongmi.android.tv.App.removeCallbacks(voiceTick);
                 if (id == null) {
                     // 播完 / 停掉 / 连播结束：把最后那条恢复成静态时长
+                    com.fongmi.android.tv.App.removeCallbacks(focusTask);
+                    focusTargetPos = -1;
                     if (lastPlayingId != null) adapter.refreshVoice(lastPlayingId);
                     lastPlayingId = null;
                     return;
@@ -402,7 +423,7 @@ public class ChatActivity extends AppCompatActivity {
                 for (int i = 0; i < all.size(); i++) {
                     ChatMessage x = all.get(i);
                     if (x != null && id.equals(x.id)) {
-                        list.smoothScrollToPosition(i);
+                        revealPlaying(i);
                         break;
                     }
                 }
@@ -623,6 +644,39 @@ public class ChatActivity extends AppCompatActivity {
         voice.setNextFocusUpId(recycler.getId());
         // 默认焦点落在消息列表，遥控器上下即可翻看消息
         recycler.post(recycler::requestFocus);
+    }
+
+    /** TV 聚焦任务用单个稳定 Runnable：可随时 removeCallbacks 撤销，连播换条不会叠加抢焦点 */
+    private int focusTargetPos = -1;
+    private int focusRetry;
+    private final Runnable focusTask = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed() || adapter == null || focusTargetPos < 0) return;
+            // 只认「这一条还在播」：播完 / 被顶掉就不再抢焦点
+            ChatMessage m = focusTargetPos < adapter.items().size() ? adapter.items().get(focusTargetPos) : null;
+            if (m == null || !com.fongmi.android.tv.chat.ChatVoicePlayer.get().isPlaying(m)) return;
+            RecyclerView.ViewHolder vh = list.findViewHolderForAdapterPosition(focusTargetPos);
+            if (vh != null && vh.itemView != null) {
+                View f = list.findFocus();
+                if (f == null || f == vh.itemView) vh.itemView.requestFocus();
+                return;
+            }
+            if (focusRetry++ < 8) com.fongmi.android.tv.App.post(this, 100);
+        }
+    };
+
+    /**
+     * 把当前正在播的那条语音滚进视野；TV 端再把遥控器焦点落到它身上（马先生 2026-12-15：
+     * TV 版没自动聚焦当前播放语音）。smoothScrollToPosition 只保证滚到可见，不会给 item 焦点。
+     */
+    private void revealPlaying(int pos) {
+        com.fongmi.android.tv.App.removeCallbacks(focusTask); // 撤掉上一条还没跑完的聚焦链
+        list.smoothScrollToPosition(pos);
+        if (!com.fongmi.android.tv.utils.Util.isLeanback()) return;
+        focusTargetPos = pos;
+        focusRetry = 0;
+        com.fongmi.android.tv.App.post(focusTask, 100);
     }
 
     private int dp(int v) {

@@ -772,10 +772,12 @@ public class ChatClient {
                         if (r.body() != null) code = new JSONObject(r.body().string()).optString("code");
                     } catch (Exception ignored) {
                     }
-                    // 只有 404 / 410（或服务端 code 明说没有）才算「已过期被清理」；
+                    // 只有 404（文件没了）/ 410 + VOICE_EXPIRED（服务端标记的语音过期清理）才算「已过期被清理」；
                     // 401/403/500/502/503/504 是网关或服务端故障，不能误导用户以为文件没了。
+                    // 服务端 main.go：文件不存在回 404 纯文本，过期标记回 410 + code=VOICE_EXPIRED。
                     int http = r.code();
-                    boolean gone = http == 404 || http == 410 || "not_found".equals(code) || "gone".equals(code);
+                    boolean gone = http == 404 || http == 410 || "VOICE_EXPIRED".equals(code)
+                            || "not_found".equals(code) || "gone".equals(code);
                     DebugLog.d("Chat", "附件下载失败 http=" + http + " code=" + code + " gone=" + gone + " id=" + fileId);
                     return gone ? DOWN_GONE : DOWN_FAIL;
                 }

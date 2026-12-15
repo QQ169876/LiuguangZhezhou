@@ -82,6 +82,23 @@ public class ChatVoicePlayer {
         chainListener = l == null ? null : new WeakReference<>(l);
     }
 
+    /** 当前真正在播的语音 id（供交流页重建 / 复用时重放播放态）；没在播返回 null */
+    public String playingId() {
+        MediaPlayer p = player;
+        if (!active || current == null || p == null) return null;
+        try {
+            return p.isPlaying() ? current.id : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** 只有注册者还是自己时才清空，避免旧页 onDestroy 抹掉新页刚注册的 listener */
+    public void clearChainListener(ChainListener l) {
+        ChainListener cur = chainListener == null ? null : chainListener.get();
+        if (cur == l) chainListener = null;
+    }
+
     /** 播放状态变化统一从主线程通知出去，交流页据此局部重绘气泡动画 */
     private void notifyPlaying(String id) {
         ChainListener l = chainListener == null ? null : chainListener.get();
@@ -240,7 +257,8 @@ public class ChatVoicePlayer {
         }
         active = true;
         current = m;
-        notifyPlaying(m.id); // 气泡亮起（含手动点单条、连播首条、历史自动播放）
+        // 不在下载/解密前发通知：动画与聚焦只绑「真正出声」那一刻（start().onPrepared），
+        // 见下方注释（马先生 2026-12-15）
         final long myToken = token.incrementAndGet();
         final String channel = m.channel;
         final String fileId = m.fileId;
@@ -353,7 +371,19 @@ public class ChatVoicePlayer {
                 }
                 return true;
             });
-            player.setOnPreparedListener(MediaPlayer::start);
+            player.setOnPreparedListener(mp -> {
+                if (player != mp || myToken != token.get()) return; // 旧 player / 已被顶掉的一趟
+                try {
+                    mp.start();
+                } catch (Throwable ignored) {
+                    return;
+                }
+                // 真正出声的这一刻才驱动气泡动画与列表聚焦（马先生 2026-12-15）：
+                // 只认「能播放出声音」，不问服务端过期 / 本地缓存清理 —— 本地有缓存时
+                // 即使服务端标记过期也照常播，那就该有倒计时和聚焦。
+                ChatMessage playing = current;
+                if (playing != null) notifyPlaying(playing.id);
+            });
             player.prepareAsync();
         } catch (Exception e) {
             release();

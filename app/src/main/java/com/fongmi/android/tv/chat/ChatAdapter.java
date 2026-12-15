@@ -195,6 +195,15 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         boolean unplayedVoice = voice && ChatConfig.isVoiceUnplayed(m.channel, m.id);
         bindTime(h, pos);
         applyAlign(h, mine, bubbleColor(m.kind, text, mine, unplayedVoice), voice);
+        // 真正出声的语音才亮边（用 playingId 的真实播放态，别在下载/解密中就亮）
+        // 手机端没有 TV 焦点高亮，靠这个一眼分清当前条
+        if (voice && m.id != null && m.id.equals(com.fongmi.android.tv.chat.ChatVoicePlayer.get().playingId())) {
+            android.graphics.drawable.Drawable d = h.bubble.getBackground();
+            if (d instanceof GradientDrawable) {
+                float density = h.itemView.getResources().getDisplayMetrics().density;
+                ((GradientDrawable) d).setStroke(Math.max(2, (int) (2 * density)), 0xFFBFE8FF);
+            }
+        }
         // 昵称独立一行，气泡里只放消息正文（马先生 2026-12-02）
         h.nick.setText(nickOf(text, mine));
         String display;
