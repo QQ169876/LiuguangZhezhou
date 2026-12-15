@@ -748,6 +748,7 @@ public class ChatClient {
     /** 下载附件到指定文件，返回是否成功 */
     public boolean download(final String channel, final String fileId, final File dest) {
         if (!LowSpec.chat()) return false;
+        if (ChatConfig.httpBase().isEmpty()) return false; // 没配交流地址时别拼相对 URL
         try {
             String u = ChatConfig.httpBase() + "/down?room=" + ChatCrypto.room(channel) + "&id=" + fileId;
             Request req = new Request.Builder().url(u).build();
@@ -796,6 +797,7 @@ public class ChatClient {
     public UploadResult uploadChecked(final String channel, final ChatLimits.FileInfo file, final byte[] cipherBytes) {
         UploadResult result = new UploadResult();
         if (!LowSpec.chat()) { result.ok = false; result.code = "LOW_SPEC"; return result; }
+        if (ChatConfig.httpBase().isEmpty()) { result.ok = false; result.code = "NO_SERVER"; return result; }
         try {
             String u = ChatConfig.httpBase() + "/up?room=" + ChatCrypto.room(channel)
                     + "&id=" + file.id + "&name=" + java.net.URLEncoder.encode(file.name, "UTF-8")

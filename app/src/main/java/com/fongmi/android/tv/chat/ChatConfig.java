@@ -881,6 +881,12 @@ public class ChatConfig {
     /** 当前生效入口（测速择优选中的下标，落盘记住）；wsUrl 与 httpBase 共用，保证 WS 和附件走同一台 */
     private static String activeBase() {
         List<String> c = serverCandidates();
+        // 交流地址为空（默认安装、没录快捷码，或被同步/清库清空）= 交流模块没启用：
+        // 返回空串，别在空列表上 get(0) —— 那会在 HomeActivity.onResume 抛
+        // IndexOutOfBoundsException 被 CrashGuard 吞掉，表现就是「更新后开机黑屏，连 M 动画都不显示」
+        // （马先生 2026-12-15 手机装 TV 版反馈，网盘 crash_5.6.219 15 份同一栈）。
+        // wsUrl() 会把空串转成 ""，connect() 有 target.isEmpty() 早退，链路本来就容得下。
+        if (c.isEmpty()) return "";
         int i = Prefers.getInt(KEY_SERVER_INDEX, 0);
         if (i < 0 || i >= c.size()) i = 0;
         return c.get(i);
