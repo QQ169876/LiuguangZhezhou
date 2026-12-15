@@ -434,9 +434,10 @@ public class Action implements Process {
     }
 
     /**
-     * 局域网推送过来的「交流设置」（马先生 2026-12-02）：逐键落地服务器 / 当前频道 / 频道列表 / 各开关，
-     * 含默认值完整对齐。昵称、设备 ID、未读计数一律不收（ChatConfig.applySyncPrefers 已挡），
-     * 对面每台设备保留自己的名字。落地后让聊天连接按新服务器 / 频道对齐（幂等，没变不重连）。
+     * 局域网推送过来的「交流设置」（马先生 2026-12-15 定）：只落地服务器地址 + 各功能开关，
+     * 含默认值完整对齐；**当前频道与频道列表一律不收**（频道推送另外做，别让对方拿到整份频道）。
+     * 昵称、设备 ID、未读计数也不收（ChatConfig.applySyncPrefers 已挡），对面每台设备保留自己的名字。
+     * 落地后让聊天连接按新服务器对齐（幂等，没变不重连）。
      */
     private void onChat(Map<String, String> params) {
         String data = params.get("data");

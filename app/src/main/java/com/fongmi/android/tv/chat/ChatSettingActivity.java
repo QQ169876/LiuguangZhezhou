@@ -181,7 +181,9 @@ public class ChatSettingActivity extends AppCompatActivity {
         root.addView(tip, tipLp);
 
         addSection(root, "服务器设置");
-        serverEdit = addField(root, "交流服务器", ChatConfig.server(), "如 https://jl.169876.us.kg");
+        // 新装默认留空（交流模块不启用）；hint 只说格式，不带任何默认域名，
+        // 否则用户清空后还被提示填回某个地址，"清空"就没意义了（马先生 2026-12-15）
+        serverEdit = addField(root, "交流服务器", ChatConfig.server(), "留空则不启用交流");
         // 录入后即校验、归一化并落盘：用户贴了完整地址、带 /ws 路径、甚至粘了两层协议头，
         // 失焦时统一归一化成一层协议写回输入框，绝不会再拼成 https://https://…；
         // 只有地址真变了才重连，避免每敲一个字符就把聊天连接断一次。
@@ -757,13 +759,22 @@ public class ChatSettingActivity extends AppCompatActivity {
     private void commitServer() {
         if (!uiReady || refreshing) return;
         String raw = serverEdit.getText().toString().trim();
+        // 用户主动清空 = 停用交流模块：落盘空值并断开 WS。
+        // 别把它和「填了非法值」混为一谈 —— 以前 fixed.isEmpty() 一律 return，
+        // 清空根本不落盘，输入框显示空、回页面又被回填原值，等于清不掉。
+        if (raw.isEmpty()) {
+            if (!ChatConfig.server().isEmpty()) {
+                ChatConfig.server("");
+                ChatClient.get().restart();
+                Toast.makeText(this, "交流服务器已清空，交流模块停用", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
         String fixed = ChatConfig.normalizeServer(raw);
         if (fixed.isEmpty()) {
             // 非法值不落盘（沿用原值），输入框直接回填当前生效地址
-            if (!raw.isEmpty()) {
-                serverEdit.setText(ChatConfig.server());
-                Toast.makeText(this, "服务器地址不合法，已恢复原值", Toast.LENGTH_SHORT).show();
-            }
+            serverEdit.setText(ChatConfig.server());
+            Toast.makeText(this, "服务器地址不合法，已恢复原值", Toast.LENGTH_SHORT).show();
             return;
         }
         if (!fixed.equals(raw)) serverEdit.setText(fixed);

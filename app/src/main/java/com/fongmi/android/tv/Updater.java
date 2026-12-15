@@ -112,6 +112,12 @@ public class Updater implements Download.Callback, UpdateListener {
     private String apk;
     private String tag;
     private long size;
+    /** 后台下载完成前先把弹框内容存着，下完才弹（马先生 2026-12-15） */
+    private String pendingName;
+    private String pendingDesc;
+    private java.lang.ref.WeakReference<FragmentActivity> pendingActivity;
+    /** 按 tag 判重：10 分钟一轮可能新建 Updater 实例，别每轮叠一层更新框 */
+    private static volatile String shownTag;
 
     private Updater() {
     }
@@ -149,20 +155,18 @@ public class Updater implements Download.Callback, UpdateListener {
      * 才敢长时间不去问。
      */
     /**
-     * 整点静默更新（马先生 2026-12-02）：APP 运行期间每到整点（1 点、2 点…）查一次版本，
-     * 有新版就在后台把包下到 update.apk。下次启动检查更新时，弹框点「确定」会命中
-     * readyToInstall()，直接交给系统安装器，不用再等漫长下载。
-     *
-     * 只对齐整点、不轮询、不弹框、不提示、绝不自动安装；下载走独立后台线程并复用
-     * createDownload 的断点/大小/zip 头校验，跟用户手动点更新写的是同一个文件、同一份标记。
+     * 后台静默检测（马先生 2026-12-15 改为每 10 分钟一次，原为整点每小时）：
+     * APP 运行期间每 10 分钟查一次版本，有新版就在后台把包下到 update.apk。
+     * 下载完成后才弹更新提示，由 showPending() 负责；这里只管检测 + 后台下载，不弹框。
+     * 绝不自动安装；下载走独立后台线程并复用 createDownload 的断点/大小/zip 头校验，
+     * 跟用户手动点更新写的是同一个文件、同一份标记。
      */
     public static void scheduleHourly() {
         if (hourlyScheduled) return;
         hourlyScheduled = true;
-        final long hour = TimeUnit.HOURS.toMillis(1);
-        long delay = hour - (System.currentTimeMillis() % hour);
+        final long period = TimeUnit.MINUTES.toMillis(10);
         try {
-            Task.scheduler().scheduleAtFixedRate(Updater::silentCheck, delay, hour, TimeUnit.MILLISECONDS);
+            Task.scheduler().scheduleAtFixedRate(Updater::silentCheck, period, period, TimeUnit.MILLISECONDS);
         } catch (Throwable ignored) {
             hourlyScheduled = false;
         }
@@ -182,8 +186,17 @@ public class Updater implements Download.Callback, UpdateListener {
                     if (best == null || best.code <= BuildConfig.VERSION_CODE) return;
                     JSONObject object = new JSONObject(best.body);
                     final String tag = object.optString("tag");
-                    // 这版已下好、或用户明确点过「这一版先不装」：都别偷偷下，省流量也别白占空间
-                    if (tag.isEmpty() || tag.equals(Setting.getUpdateSkip()) || prefetched(tag)) return;
+                    if (tag.isEmpty() || tag.equals(Setting.getUpdateSkip())) return;
+                    // 这版已下好：别重复下，但借这轮检测补一次弹提示
+                    //（上一轮下完时可能正在全屏播放被按住，showPending 会等退出全屏再弹）
+                    if (prefetched(tag)) {
+                        Updater ready = create();
+                        ready.tag = tag;
+                        ready.pendingName = object.optString("name", "");
+                        ready.pendingDesc = ready.wrap(object.optString("desc"));
+                        App.post(ready::showPending);
+                        return;
+                    }
                     String url = best.apk == null || best.apk.isEmpty()
                             ? (Gitee.is(best.route) ? Gitee.apk(tag) : create().getApk(tag)) : best.apk;
                     if (url.isEmpty()) return;
@@ -211,7 +224,14 @@ public class Updater implements Download.Callback, UpdateListener {
                                 Prefers.put("update_size", file.length());
                                 Prefers.put("update_tag", tag);
                                 Prefers.put("update_prefetched", true);
-                                DebugLog.d("Update", "整点预下载完成 tag=" + tag + " size=" + file.length());
+                                DebugLog.d("Update", "后台下载完成 tag=" + tag + " size=" + file.length());
+                                // 下完才弹提示（马先生 2026-12-15）；全屏播放时 showPending 会按住不弹
+                                Updater u = create();
+                                u.tag = tag;
+                                u.apk = url;
+                                u.pendingName = object.optString("name", "");
+                                u.pendingDesc = u.wrap(object.optString("desc"));
+                                App.post(u::showPending);
                             }
                             silentBusy = false;
                         }
@@ -565,6 +585,7 @@ public class Updater implements Download.Callback, UpdateListener {
     public Updater force() {
         forced = true;
         warm = null; // 手动点的「检查更新」必须真去问一次，不能用启动时那份
+        shownTag = null; // 手动查一次就允许这一版的提示再弹，别被判重憋住
         Setting.putUpdateSkip(""); // 手动点就是要看最新的，以前跳过的不算数
         Notify.show(R.string.update_check);
         Setting.putUpdate(true); // 手动查过一次，自动检查也顺手恢复
@@ -678,8 +699,18 @@ public class Updater implements Download.Callback, UpdateListener {
             apk = url;
             // 整点已把这一版下好：弹框里说明点确定就直接装，不用再等下载
             final String text = prefetched(tag) ? desc + "\n\n" + App.get().getString(R.string.update_prefetched) : desc;
-            // 先弹框：确定有新版本就立刻告诉用户，别让他对着「正在检测更新…」干等
-            App.post(() -> show(activity, name, text));
+            // 马先生 2026-12-15：检测到更新后**后台下载安装包，下载完成才弹更新提示**。
+            // 先把弹框内容存起来，等 success() 里 showPending() 再弹；这里只启动下载。
+            pendingName = name;
+            pendingDesc = text;
+            pendingActivity = new java.lang.ref.WeakReference<>(activity);
+            // 手动点「检查更新」给一句反馈，别让人点了没反应（自动检查保持安静）
+            if (forced) App.post(() -> Notify.show(R.string.update_check));
+            if (prefetched(tag)) {
+                // 这一版已经下好了（整点预下载），不用再下，等合适时机直接弹
+                App.post(this::showPending);
+                return;
+            }
             if (straight(best.route)) {
                 // 自建源和 Gitee 都是直连，就这一条路，不用再挑线路测速。
                 // 但别的源还是要留在备用名单里 —— 万一这一条下载中途挂了，还能自动换下家，
@@ -688,9 +719,12 @@ public class Updater implements Download.Callback, UpdateListener {
                 backupProbes(probes, best);
                 download = createDownload(best.route);
             } else {
-                // 挑哪条线路下、整包多大，这些放后台接着做，用户看更新说明的工夫刚好干完
+                // 挑哪条线路下、整包多大，同步做完就开下（用户此刻没有任何框要等）
                 prepare(probes);
             }
+            // 后台开下：下完由 success() 弹提示，失败由 error()/next() 换线路重试
+            if (download != null) download.start(this);
+            else fail(R.string.update_check_fail);
         } catch (Exception e) {
             e.printStackTrace();
             fail(R.string.update_check_fail);
@@ -1007,6 +1041,34 @@ public class Updater implements Download.Callback, UpdateListener {
     }
 
     /**
+     * 安装包后台下完才调这里：把之前存下的更新说明弹出来。
+     * 马先生 2026-12-15：**全屏播放状态下不弹更新提示** —— 正在看片时先按住，
+     * 每 10 分钟的检测周期里等下一轮 showPending 再试，退出全屏自然就弹出来了。
+     */
+    private void showPending() {
+        if (tag == null || tag.isEmpty() || tag.equals(shownTag)) return; // 这一版已弹过就不再叠
+        String name = pendingName == null || pendingName.isEmpty() ? tag : pendingName;
+        FragmentActivity activity = pendingActivity == null ? null : pendingActivity.get();
+        if (activity == null || activity.isDestroyed() || activity.isFinishing()) {
+            // 页面没了：改挂当前顶层页面，别把这一版的提示丢了
+            android.app.Activity top = App.activity();
+            if (top instanceof FragmentActivity) activity = (FragmentActivity) top;
+        }
+        if (inFullscreenPlayback()) return; // 全屏看片，按住不弹，下轮再试
+        if (activity == null || activity.isDestroyed() || activity.isFinishing()) return;
+        if (activity.getSupportFragmentManager().isStateSaved()) return; // 页面状态没稳，下轮再试
+        shownTag = tag;
+        show(activity, name, pendingDesc == null ? "" : pendingDesc);
+    }
+
+    /** 全屏播放判定沿用项目统一口径（ChatClient.inFullscreenPlayback 同款） */
+    private static boolean inFullscreenPlayback() {
+        android.app.Activity top = App.activity();
+        return top instanceof com.fongmi.android.tv.ui.activity.PlaybackActivity
+                && com.fongmi.android.tv.utils.Util.isFullscreen(top);
+    }
+
+    /**
      * 弹更新框。探测是异步的，回来时页面可能已经切走甚至正在重建，
      * 这时候 show 会崩，所以状态不对就缓一下再弹，实在不行这次就不弹。
      */
@@ -1203,12 +1265,13 @@ public class Updater implements Download.Callback, UpdateListener {
      * 好了直接开下，实在没准备好就把按钮还给人家再点一次，总好过点了没反应。
      */
     private void waitReady(View view, int retry) {
+        // 包已后台下完（下完才弹的框）：直接装，别再等 download 或重下一遍
+        if (readyToInstall()) {
+            install(getFile());
+            dismiss();
+            return;
+        }
         if (download != null) {
-            if (readyToInstall()) { // 包已经下好了（多半是上次没授权没装成），直接装，别再下一遍
-                install(getFile());
-                dismiss();
-                return;
-            }
             download.start(this);
             return;
         }
@@ -1288,8 +1351,17 @@ public class Updater implements Download.Callback, UpdateListener {
 
     @Override
     public void success(File file) {
-        install(file);
-        dismiss();
+        // 马先生 2026-12-15：检测到新版先**后台把包下完**，下完才弹更新提示。
+        // 包已落地，用户点「确定」时 waitReady() 会命中 readyToInstall() 直接交给系统安装器，
+        // 不用再等下载；取消则记下这一版跳过（onCancel 原有逻辑不变）。
+        // probeSize 可能拿不到 Content-Length 而返回 0，这里按实际文件大小补写标记，
+        // 否则 readyToInstall 的 size 兜底也取不到值，点确定会重下一遍。
+        if (file != null && file.exists()) {
+            Prefers.put("update_size", file.length());
+            Prefers.put("update_tag", tag);
+            Prefers.put("update_prefetched", true);
+        }
+        App.post(() -> showPending());
     }
 
     /**
@@ -1319,7 +1391,10 @@ public class Updater implements Download.Callback, UpdateListener {
     /** 这个包已经下完整了（上次多半是没授权没装成），再点一次更新就没必要重下一遍 */
     private boolean readyToInstall() {
         File file = getFile();
-        return size > 0 && file.exists() && file.length() >= size && isInstallable(file);
+        // size 可能没随后台下载写进本实例（静默下载的回调在另一个 Updater 上），
+        // 从落盘标记兜底取，保证「下完才弹」的框点确定能直接装
+        long expect = size > 0 ? size : Prefers.getLong("update_size");
+        return expect > 0 && file.exists() && file.length() >= expect && isInstallable(file);
     }
 
     /** 下载目录里那份的名字带上版本号，一眼能认出是哪一版 */

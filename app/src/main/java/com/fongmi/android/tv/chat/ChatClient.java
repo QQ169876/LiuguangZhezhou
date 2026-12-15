@@ -216,7 +216,7 @@ public class ChatClient {
         start();
     }
 
-    /** 当前应订阅的频道：当前频道 + 已加入列表，去重。设置同步只带 chat_channel 时也能 join。 */
+    /** 当前应订阅的频道：当前频道 + 已加入列表，去重。频道不随交流设置推送/分享码传递。 */
     public static List<String> joinedChannels() {
         LinkedHashSet<String> set = new LinkedHashSet<>();
         String cur = ChatConfig.channel();

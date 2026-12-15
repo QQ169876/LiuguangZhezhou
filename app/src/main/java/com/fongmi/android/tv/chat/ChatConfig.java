@@ -19,7 +19,8 @@ import java.util.Locale;
  *  - WebDAV 双向同步：只带 chat_server（交流服务器地址），其余交流设置与 APP 系统设置一律不进网盘，
  *    由 isSyncExcludedKey() / WebDavData.syncExcluded() 统一排除；
  *  - 设置分享码 / 局域网推送：走 syncPrefersJson() 白名单 + applySyncPrefers() 落地，
- *    可推送交流的全部配置；局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat）。
+ *    只推服务器地址 + 各功能开关，**不带频道与频道列表**（马先生 2026-12-15：频道推送另外做）；
+ *    局域网推送里「交流设置」是独立勾选项（Push.CHAT → /action?do=chat）。
  * 本机独有项（设备 ID、昵称、未读计数、当前频道、输入框模式、锁屏一组、间隔提示音音量、
  * 语音消息增益、服务器迁移标记、未播语音标记等）由 isLocalOnlyKey() 归拢，不参与任何同步与推送。
  * 「当前所在频道」是每台设备各自的浏览状态：曾随全量 Prefers 同步，被云端旧值覆盖后
@@ -635,7 +636,8 @@ public class ChatConfig {
      * ④ chat_channel 当前所在频道：每台设备各自的浏览状态（这台手机想待在 A、电视想待在 B）。
      *    曾随全量 Prefers 同步，局域网推送 / 设置分享码 / WebDAV 落地会把云端旧值写回本机，
      *    刚切换的频道被顶回去，重新进入交流页就"不保持最后频道号"（马先生 2026-12-02）。
-     *    「已加入频道列表」chat_channels 仍照常同步，新设备照样能看到并由下拉列表一键切过去。
+     *    频道列表 chat_channels 亦不随交流设置推送/分享码带出去（马先生 2026-12-15：只推服务器
+     *    地址，频道推送另外做），免得给朋友推一个地址却把整份频道列表交出去。
      * ⑤ chat_input_voice_mode 输入框语音/文字模式：每台设备各自的使用状态，TV 端没有语音按钮、恒为文字。
      *    与 ④ 同理，不传不收，否则手机刚切到语音会被云端旧值或电视的文字模式顶回去（马先生 2026-12-02）。
      * ⑥ chat_lock_voice 锁屏语音键开关：只在手机端有意义，决定本机要不要监听亮屏、要申请哪些本机权限；
@@ -685,7 +687,7 @@ public class ChatConfig {
      *    理由：设备不通用、需要个性化，电视 1 与电视 2 的配置本就不同；若同步具体选项
      *    （播放、解码、弹幕、投屏、AI、音量等）会互相顶掉、产生问题。
      *
-     * 但**设置分享码 / 局域网推送仍可推送全部配置**：那两条走
+     * 但**设置分享码 / 局域网推送仍可推送交流设置（只地址 + 各开关，不带频道）**：那两条走
      * {@link #syncPrefersJson()} 白名单 + {@link #applySyncPrefers(String)} 落地，
      * 不经过本方法。本方法只被 WebDavData.syncExcluded 调用，作用于
      * WebDAV 上传 / 合并 / 覆盖清库 / 整份替换 / applyPrefers 这几处；
@@ -712,24 +714,21 @@ public class ChatConfig {
     }
 
     /**
-     * 「交流设置」专项同步导出：服务器 / 频道列表 / 各开关，按当前生效值逐项写出
-     * （没改过的项也带上默认值，这样推过去是完整对齐，而不是「只推存过的键」）。
+     * 「交流设置」专项同步导出：只推服务器地址 + 各功能开关（马先生 2026-12-15 定）。
+     * **不带频道**：
+     *  - 不推 KEY_CHANNEL（当前频道），也不推 KEY_CHANNELS（已加入频道列表）——
+     *    有时候给朋友推一个地址就够了，不想让对方拿到我所有的频道列表；
+     *  - 「频道推送另外做」，本版先不做；麻烦就按只推地址处理。
+     *  - 落地侧 applySyncPrefers 也一律拒收这两个键，老版本推来的包带上了也不采纳。
      * 昵称 / 设备 ID / 未读计数 / 输入框语音文字模式 / 锁屏语音键相关六项
-     * （开关、常驻服务、开机自启、锁屏显示消息、锁屏新消息信号、锁屏媒体卡片开关）
-     * 都是本机独有，本方法按白名单构建，天生不会带出去，任何情况下都不进同步包。
-     * KEY_CHANNEL 仍带出，但只作「新设备初始频道」：接收端已经选过频道时一律不采纳
-     * （见 applySyncPrefers），保证已有设备永远保持自己最后所在频道。
-     * 局域网推送与后面的「设置分享码」共用这一份 —— 这是服务器地址 / 频道列表唯一会被
-     * 传到别的设备的路径（马先生 2026-12-04：可以分享和局域网送，但不要参与网盘双向同步，
-     * 有的设备只需要接收个别频道）。WebDAV 双向同步由 isSyncExcludedKey 单独排除，见
-     * WebDavData.syncExcluded，不会走这一份白名单。
+     * 都是本机独有，本方法按白名单构建，天生不会带出去。
+     * 局域网推送（Push.chat）与「设置分享码」共用这一份；WebDAV 双向同步由
+     * isSyncExcludedKey 单独排除（只放行 chat_server），不会走这一份白名单。
      */
     public static String syncPrefersJson() {
         JSONObject object = new JSONObject();
         try {
             object.put(KEY_SERVER, server());
-            object.put(KEY_CHANNEL, channel());
-            object.put(KEY_CHANNELS, Prefers.getString(KEY_CHANNELS, ""));
             object.put(KEY_OVERLAY, overlayOnPlay());
             object.put(KEY_NOTIFY, notifyOnPlay());
             object.put(KEY_AUTO_PLAY_VOICE, autoPlayVoice());
@@ -748,11 +747,9 @@ public class ChatConfig {
     /**
      * 「交流设置」专项同步落地：只认 chat_ 前缀、且非本机独有的键，按原始类型写回。
      * 哪怕对端是老版本、或分享码里被人塞了 chat_nick，也一律不收，保证昵称永远留在本机。
-     * chat_channel 特殊：本机已经选过频道时一律不覆盖（否则局域网推送 / 设置分享码
-     * 会把刚切好的频道顶回旧值）；只有本机从未选过频道时，才把对方带来的频道当初始
-     * 频道收下 —— 这样「设置分享码」仍能给新设备带一个可直接用的频道。网盘双向同步
-     * WebDAV 侧按 12-15 定调 B 由 isSyncExcludedKey 单独排除（chat_server 除外）；
-     * 这份白名单是推送/分享码专用的，两套不混。
+     * 频道（chat_channel / chat_channels）一律不落地：交流设置只推服务器地址，
+     * 频道推送另外做（马先生 2026-12-15）。网盘双向同步 WebDAV 侧按定调 B 由
+     * isSyncExcludedKey 单独排除（chat_server 除外）；这份白名单是推送/分享码专用，两套不混。
      * chat_input_voice_mode 属本机独有，即使对方版本较老、把该键塞进分享码也一律不收。
      */
     public static void applySyncPrefers(String json) {
@@ -764,6 +761,10 @@ public class ChatConfig {
                 String key = keys.next();
                 if (key == null || !key.startsWith("chat_")) continue;
                 if (isDeprecatedChatKey(key)) continue; // 旧版反向语义的键，一律不收
+                // 频道一律不随「交流设置」落地（马先生 2026-12-15）：只推服务器地址，
+                // 频道推送另外做。老版本推送包 / 分享码里若还带着这两个键也拒收，
+                // 免得对方拿到（或本机被覆盖成）整份已加入频道列表。
+                if (KEY_CHANNEL.equals(key) || KEY_CHANNELS.equals(key)) continue;
                 Object value = object.get(key);
                 if (!(value instanceof String || value instanceof Boolean || value instanceof Number)) continue;
                 if (KEY_SERVER.equals(key)) {
@@ -771,13 +772,6 @@ public class ChatConfig {
                     // 也可能被贴成 https://https://…，直接 put 会把脏值带进本机再拼一层协议。
                     String fixed = normalizeServer(value.toString());
                     if (!fixed.isEmpty()) server(fixed);
-                    continue;
-                }
-                if (KEY_CHANNEL.equals(key)) {
-                    if (!channel().isEmpty()) continue;
-                    String name = value.toString().trim();
-                    if (!ChatCrypto.validChannel(name)) continue;
-                    channel(name); // 同时补进「已加入频道」列表，下拉切换里能直接看到
                     continue;
                 }
                 if (isLocalOnlyKey(key)) continue;
