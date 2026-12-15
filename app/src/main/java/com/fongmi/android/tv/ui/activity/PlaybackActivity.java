@@ -247,79 +247,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onChatEvent(ChatEvent event) {
         if (event.getType() == ChatEvent.Type.UNREAD && osd != null) updateChatBadge(osd);
-        if (event.getType() == ChatEvent.Type.VOICE_ASSIST_START) voiceAssistStart();
-        else if (event.getType() == ChatEvent.Type.VOICE_ASSIST_END) voiceAssistEnd();
-    }
-
-    /* ---------- 自动播放语音的辅助避让（马先生 2026-12-14） ----------
-     * 全屏观影时语音和影片声音会重合、哪个也听不清。交流模块在「自动播放语音」开始/结束
-     * 时发 ChatEvent，播放页按 ChatConfig.voiceAssistMode() 二选一：
-     *   0 暂停视频：播语音期间暂停视频，播完恢复；
-     *   1 压制声音：播语音期间把视频音量降一档，播完恢复原有音量。
-     * 只在自动播放链路生效（手动点开语音不发事件）；保存原状态，异常/退页都能兜回来。
-     */
-    private boolean voiceAssistActive;
-    private boolean voiceAssistWasPlaying;
-    private float voiceAssistOldVolume = -1f;
-
-    private void voiceAssistStart() {
-        if (voiceAssistActive) return; // 已经在避让中，别叠加
-        int mode = ChatConfig.voiceAssistMode();
-        Player p = null;
-        try {
-            if (mService != null) p = player().getPlayer();
-        } catch (Throwable ignored) {
-        }
-        if (p == null) return;
-        voiceAssistActive = true;
-        if (mode == ChatConfig.VOICE_ASSIST_DUCK) {
-            // 压制声音：记下原音量，降到原音量的一定比例；不支持音量命令的设备退化为暂停
-            if (p.isCommandAvailable(Player.COMMAND_GET_VOLUME) && p.isCommandAvailable(Player.COMMAND_SET_VOLUME)) {
-                voiceAssistOldVolume = p.getVolume();
-                p.setVolume(voiceAssistOldVolume * ChatConfig.VOICE_ASSIST_DUCK_RATIO);
-                DebugLog.d("Chat", "语音辅助：压制视频音量 " + voiceAssistOldVolume + " → " + voiceAssistOldVolume * ChatConfig.VOICE_ASSIST_DUCK_RATIO);
-                return;
-            }
-            // 拿不到音量就退回暂停模式，别静默什么都不做
-        }
-        // 只有「本来在播、被我们暂停」的情况才在语音播完恢复；
-        // 用户本来就手动暂停着（isPlaying=false）→ 播完保持暂停，绝不擅自替用户按播放。
-        voiceAssistWasPlaying = p.isPlaying();
-        if (voiceAssistWasPlaying) pausePlayback(); // 本来就没在播（用户手动暂停中）：不碰播放状态
-        DebugLog.d("Chat", "语音辅助：暂停视频（播完恢复=" + voiceAssistWasPlaying + "）");
-    }
-
-    private void voiceAssistEnd() {
-        if (!voiceAssistActive) return;
-        voiceAssistActive = false;
-        if (voiceAssistOldVolume >= 0) {
-            try {
-                Player p = mService == null ? null : player().getPlayer();
-                if (p != null && p.isCommandAvailable(Player.COMMAND_SET_VOLUME)) p.setVolume(voiceAssistOldVolume);
-                DebugLog.d("Chat", "语音辅助：恢复视频音量 " + voiceAssistOldVolume);
-            } catch (Throwable ignored) {
-            }
-            voiceAssistOldVolume = -1f;
-            return;
-        }
-        if (voiceAssistWasPlaying) {
-            try {
-                Player p = mService == null ? null : player().getPlayer();
-                // 语音播完时再看一眼：用户在我们自动暂停期间自己按了播放（想边听边看），
-                // 此刻已经在播，就别再 play() 一次，更不许把他的意图顶回去。
-                // 只有「本来在播 → 被我们暂停 → 用户没动过」才恢复。
-                boolean alreadyPlaying = p != null && p.isPlaying();
-                if (!alreadyPlaying) {
-                    if (mController != null) mController.play();
-                    else if (mService != null) player().play();
-                    DebugLog.d("Chat", "语音辅助：恢复视频播放");
-                } else {
-                    DebugLog.d("Chat", "语音辅助：用户已自行恢复播放，不再干预");
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        voiceAssistWasPlaying = false;
     }
 
     private static void setOsdText(TextView view, CharSequence text) {
@@ -957,7 +884,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
 
     @Override
     protected void onDestroy() {
-        voiceAssistEnd(); // 页面没了也要把暂停/降下来的音量恢复，别留半套状态
         clearObservers();
         detachPlayerView();
         PlayWatchdog.stop(); // 正常离开播放页：撤掉看门狗标记，别把自己记成崩溃

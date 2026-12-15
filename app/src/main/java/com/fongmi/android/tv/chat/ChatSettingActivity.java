@@ -71,8 +71,6 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox noVoiceFullBox;
     private TextView voiceHint;
     private CheckBox voiceAssistBox;
-    private Button voiceAssistModeBtn;
-    private int pendingVoiceAssistMode;
     /** 语音消息播放增益：50~200，默认 120。选中即落盘，本机独有、不参与同步 */
     private Button voiceGainBtn;
     private int pendingVoiceGain;
@@ -227,17 +225,13 @@ public class ChatSettingActivity extends AppCompatActivity {
         addButton(root, "试听「滋」一声（按上面选的音量）", v -> com.fongmi.android.tv.utils.Notify.playVoiceSep(pendingSepVolume));
         addHint(root, "收到语音消息时自动播放，播前响一声启麦音。");
 
-        // 辅助开关：全屏观影时语音和影片声音重合，打开后按所选方式避让，播完自动恢复
-        voiceAssistBox = addCheck(root, "自动播放语音时避让影片声音", ChatConfig.voiceAssist());
-        pendingVoiceAssistMode = ChatConfig.voiceAssistMode();
-        voiceAssistModeBtn = addButton(root, voiceAssistModeLabel(), v -> chooseVoiceAssistMode());
+        // 辅助开关（马先生 2026-12-15）：压制系统音频，让其它 App 的媒体声音给语音让路
+        voiceAssistBox = addCheck(root, "自动播放语音时压制系统音频", ChatConfig.voiceAssist());
         voiceAssistBox.setOnCheckedChangeListener((button, checked) -> {
             if (refreshing) return;
-            updateVoiceAssistMode();
             persistAll();
         });
-        updateVoiceAssistMode();
-        addHint(root, "自动播放语音时暂停影片或压低影片音量，播完恢复。");
+        addHint(root, "播语音前把其它 App 的媒体音量压到约 20%，语音按增益播放，播完自动恢复。");
 
         // 语音消息播放增益：与「间隔提示音音量」是两套，只调语音消息本身
         pendingVoiceGain = ChatConfig.voiceGain();
@@ -738,7 +732,6 @@ public class ChatSettingActivity extends AppCompatActivity {
         ChatConfig.autoPlayVoice(autoVoiceBox.isChecked());
         ChatConfig.noAutoVoiceFullscreen(noVoiceFullBox.isChecked());
         ChatConfig.voiceAssist(voiceAssistBox.isChecked());
-        ChatConfig.voiceAssistMode(pendingVoiceAssistMode);
         ChatConfig.voiceGain(pendingVoiceGain);
         ChatConfig.msgTone(toneBox.isChecked());
         ChatConfig.tone(pendingTone);
@@ -873,34 +866,6 @@ public class ChatSettingActivity extends AppCompatActivity {
                 + (pendingVoiceGain == ChatConfig.VOICE_GAIN_DEFAULT ? "（默认）" : "");
     }
 
-    /** 辅助避让方式的选择弹窗：选中即落盘，与页面「改动即时生效」口径一致 */
-    private void chooseVoiceAssistMode() {
-        String[] labels = {"暂停视频（播完恢复播放）", "压制声音（降到原音量 20%，播完恢复）"};
-        int[] values = {ChatConfig.VOICE_ASSIST_PAUSE, ChatConfig.VOICE_ASSIST_DUCK};
-        int current = pendingVoiceAssistMode == ChatConfig.VOICE_ASSIST_DUCK ? 1 : 0;
-        new AlertDialog.Builder(this)
-                .setTitle("自动播放语音时如何处理影片声音")
-                .setSingleChoiceItems(labels, current, (d, which) -> {
-                    pendingVoiceAssistMode = values[which];
-                    persistAll();
-                    voiceAssistModeBtn.setText(voiceAssistModeLabel());
-                    d.dismiss();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private String voiceAssistModeLabel() {
-        return "处理方式：" + (pendingVoiceAssistMode == ChatConfig.VOICE_ASSIST_DUCK
-                ? "压制声音（降到原音量 20%，播完恢复）" : "暂停视频（播完恢复播放）");
-    }
-
-    /** 辅助开关关时把方式选择置灰，打开时恢复可点 */
-    private void updateVoiceAssistMode() {
-        if (voiceAssistModeBtn == null) return;
-        voiceAssistModeBtn.setEnabled(voiceAssistBox.isChecked());
-        voiceAssistModeBtn.setText(voiceAssistModeLabel());
-    }
 
     private void chooseChannel() {
         EditText edit = new EditText(this);

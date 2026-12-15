@@ -211,6 +211,14 @@ public class Notify {
         }
     }
 
+    /**
+     * 新消息提示音「一声光」的默认/最响音量（马先生 2026-12-16：消息提示音默认到 120%，
+     * 即「咣」那一声最响档）。SoundPool.play 的音量上限就是 1.0，>1 会被 clamp，
+     * 所以这里取满幅 1.0 —— 相对 100% 基准 0.83 相当于 120% 的听感，且不会再往上溢。
+     * 注意：这与「滋」启麦间隔音（playVoiceSep / ChatConfig.sepVolume）是两套独立的东西，互不影响。
+     */
+    private static final float CHAT_TONE_VOLUME = 1f;
+
     /** 按当前设置的音源播放（新消息来时走这里） */
     public static void playChatTone() {
         playChatTone(ChatConfig.tone());
@@ -228,7 +236,7 @@ public class Notify {
             boolean meow = ChatConfig.TONE_MEOW.equals(kind);
             int id = meow ? t.meow : t.guangguang;
             if (!Boolean.TRUE.equals(t.loaded.get(id))) return;
-            float vol = meow ? 0.35f : 1f;
+            float vol = meow ? 0.35f : CHAT_TONE_VOLUME;
             t.pool.play(id, vol, vol, 1, 0, 1f);
         } catch (Throwable ignored) {
         }

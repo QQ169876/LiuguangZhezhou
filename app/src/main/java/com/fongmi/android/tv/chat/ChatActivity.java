@@ -87,9 +87,9 @@ public class ChatActivity extends AppCompatActivity {
     private boolean localRedrawDone;
     /** 语音连播时把列表滚到当前正在播的那条；强引用留在 Activity，播放器里只存弱引用 */
     private ChatVoicePlayer.ChainListener voiceChainListener;
-    /** 当前播放中的语音 id（毫秒倒计时用） */
+    /** 当前播放中的语音 id（倒计时（小数点后一位）用） */
     private String lastPlayingId;
-    /** 播放期间每 50ms 直接改当前气泡的文字，不整表刷新、不动滚动位置 */
+    /** 播放期间每 100ms（一位小数粒度）直接改当前气泡的文字，不整表刷新、不动滚动位置 */
     private final Runnable voiceTick = new Runnable() {
         @Override
         public void run() {
@@ -98,7 +98,7 @@ public class ChatActivity extends AppCompatActivity {
             if (remain < 0) {
                 // 还没真正开播（下载/解密/prepareAsync 中）：这一拍不显示，但必须续拍，
                 // 否则倒计时永远起不来（mediaPlayer.isPlaying 在 start() 之前恒为 false）
-                com.fongmi.android.tv.App.post(this, 50);
+                com.fongmi.android.tv.App.post(this, 100);
                 return;
             }
             List<ChatMessage> all = adapter.items();
@@ -108,7 +108,7 @@ public class ChatActivity extends AppCompatActivity {
                 RecyclerView.ViewHolder vh = list.findViewHolderForAdapterPosition(i);
                 if (vh instanceof ChatAdapter.VH) {
                     TextView t = ((ChatAdapter.VH) vh).text;
-                    t.setText(String.format(java.util.Locale.US, "%.3f\u2033", remain / 1000f));
+                    t.setText(String.format(java.util.Locale.US, "%.1f\u2033", remain / 1000f));
                     // 列表重绑（新消息合并 / refreshVoice）会清掉 item 焦点，借这一拍补回来；
                     // 但用户把焦点放在顶栏/底栏（尤其发完消息聚焦输入框，马先生 2026-12-15）
                     // 或翻到列表里别的条时都不抢，只在列表内无焦点 / 焦点仍属当前播放条时补回来
@@ -121,7 +121,7 @@ public class ChatActivity extends AppCompatActivity {
                 }
                 break;
             }
-            com.fongmi.android.tv.App.post(this, 50);
+            com.fongmi.android.tv.App.post(this, 100);
         }
     };
     private Button voiceBtn;
@@ -329,7 +329,7 @@ public class ChatActivity extends AppCompatActivity {
         EventBus.getDefault().unregister(this);
         ChatVoicePlayer.get().clearChainListener(voiceChainListener); // 只抹自己注册的，别误清新页的
         voiceChainListener = null;
-        com.fongmi.android.tv.App.removeCallbacks(voiceTick); // 毫秒倒计时别跟着页面泄漏
+        com.fongmi.android.tv.App.removeCallbacks(voiceTick); // 倒计时（小数点后一位）别跟着页面泄漏
         com.fongmi.android.tv.App.removeCallbacks(focusTask); // TV 聚焦链也别跟着页面泄漏
         focusTargetPos = -1;
         recordHandler.removeCallbacks(recordTick);
@@ -347,7 +347,9 @@ public class ChatActivity extends AppCompatActivity {
         setContentView(root);
 
         // 手机端透明状态栏：顶栏「更多/管理」会被状态栏盖住，按系统栏 inset 把整体内容下移
-        if (!tv) applyInsets(root, pad);
+        // 两端都要避让输入法（马先生 2026-12-15：TV 版键盘弹出也会遮挡消息界面）：
+        // TV 上 statusBars/navigationBars 通常为 0，ime 为真时 bottom 才有值，不会引入多余 padding。
+        applyInsets(root, pad);
 
         // 录音状态浮层：手机端按住说话、TV 端点击式录音都要显示（马先生 2026-12-15：
         // TV 点下去没提示、不知道开没开始 / 结没结束，得给时长动画和明确文案）。
@@ -444,7 +446,7 @@ public class ChatActivity extends AppCompatActivity {
                         break;
                     }
                 }
-                com.fongmi.android.tv.App.post(voiceTick, 50); // 毫秒倒计时开始
+                com.fongmi.android.tv.App.post(voiceTick, 100); // 倒计时（小数点后一位）开始
             }
         };
         ChatVoicePlayer.get().setChainListener(voiceChainListener);
@@ -544,8 +546,8 @@ public class ChatActivity extends AppCompatActivity {
     }
 
     /**
-     * 手机端 edge-to-edge：顶栏让开状态栏，底栏让开导航栏 + 输入法。
-     * 键盘弹出时把 IME 高度并入 bottom padding，整个LinearLayout被上推，输入框和发送键始终露在键盘上方；
+     * 两端 edge-to-edge：顶栏让开状态栏，底栏让开导航栏 + 输入法（马先生 2026-12-15 起 TV 端也挂）。
+     * 键盘弹出时把 IME 高度并入 bottom padding，整个 LinearLayout 被上推，消息列表与输入框始终露在键盘上方；
      * 键盘收起时 bottom 自动回落到导航栏高度。ime() 与 navigationBars() 用 union 取最大，不会双重叠加。
      */
     private void applyInsets(View root, int pad) {
@@ -934,6 +936,12 @@ public class ChatActivity extends AppCompatActivity {
             requestRecord();
             return;
         }
+        // 只在「准备开录」这一刻拦；上面 recorder.isRecording() 的停止分支已先行返回，
+        // 不会被误挡（正在播放语音时点第二下仍要能停止并发送）
+        if (com.fongmi.android.tv.chat.ChatVoicePlayer.get().isBusy()) {
+            rejectRecord(tvVoiceBtn);
+            return;
+        }
         cancelRecord = false;
         if (recorder.start(this)) {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "TV 语音：点击开录成功");
@@ -955,7 +963,26 @@ public class ChatActivity extends AppCompatActivity {
 
     // ---------- 按住说话 ----------
 
+    /**
+     * 正在播放语音消息时点录音按钮：**闪红返回**（马先生 2026-12-15，模仿手机对讲机）。
+     * 不进入录音、不弹权限，按钮闪一下红再恢复，明确告诉用户这会儿不能说话，避免声音串。
+     */
+    private void rejectRecord(View v) {
+        Toast.makeText(this, "正在播放语音，暂不能录音", Toast.LENGTH_SHORT).show();
+        if (v == null) return;
+        // 只闪 alpha，不动背景 drawable（TV 按钮的 selector 焦点高亮要保持有效）
+        v.animate().alpha(0.3f).setDuration(90).withEndAction(() -> v.animate().alpha(1f).setDuration(90).start()).start();
+        com.fongmi.android.tv.utils.DebugLog.d("Chat", "录音被拦：正在播放语音消息");
+    }
+
     private boolean onVoiceTouch(View v, MotionEvent event) {
+        // 只在「准备开始录音」这一刻拦：录音已经开始后若来了新语音自动播放（isBusy 变 true），
+        // 松手 ACTION_UP / 上滑 ACTION_MOVE 绝不能被吞掉，否则停不下来、只能等 60 秒自动发出去。
+        if (event.getAction() == MotionEvent.ACTION_DOWN && !recorder.isRecording()
+                && com.fongmi.android.tv.chat.ChatVoicePlayer.get().isBusy()) {
+            rejectRecord(v);
+            return true;
+        }
         if (TextUtils.isEmpty(channel)) {
             if (event.getAction() == MotionEvent.ACTION_DOWN) Toast.makeText(this, "请先加入频道", Toast.LENGTH_SHORT).show();
             return true;
@@ -1237,19 +1264,22 @@ public class ChatActivity extends AppCompatActivity {
     }
 
     private void pickFile(boolean voice) {
+        int req = voice ? REQ_FILE + 1 : REQ_FILE;
+        // 个别电视/盒子没有系统文件管理器（GET_CONTENT 无人处理），以前只弹一句提示就没了。
+        // 马先生 2026-12-15：这类设备改用 APP 内置的 FileActivity 选文件（两端 manifest 都已注册，
+        // 它 setResult 返回 file:// Uri，与 onActivityResult 里 sendFile/sendVoice 的接口完全兼容）。
         Intent i = new Intent(Intent.ACTION_GET_CONTENT);
         i.setType("*/*");
         i.addCategory(Intent.CATEGORY_OPENABLE);
         if (voice) i.setType("audio/*");
-        // TV/盒子往往没有文件选择器，直接 startActivityForResult 会抛
-        // ActivityNotFoundException（崩溃日志里 MiTV 上那一批就是它）。先查有没有能处理的 Activity。
-        if (i.resolveActivity(getPackageManager()) == null) {
-            Toast.makeText(this, "当前设备没有可用文件选择器", Toast.LENGTH_SHORT).show();
-            com.fongmi.android.tv.utils.DebugLog.d("Chat", "选文件：无 Activity 处理 GET_CONTENT，已提示");
-            return;
-        }
+        boolean nativePicker = i.resolveActivity(getPackageManager()) != null;
         try {
-            startActivityForResult(i, voice ? REQ_FILE + 1 : REQ_FILE);
+            if (com.fongmi.android.tv.utils.Util.isLeanback() || !nativePicker) {
+                startActivityForResult(new Intent(this, com.fongmi.android.tv.ui.activity.FileActivity.class), req);
+                com.fongmi.android.tv.utils.DebugLog.d("Chat", "选文件：走内置文件选择器");
+            } else {
+                startActivityForResult(i, req);
+            }
         } catch (Exception e) {
             Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "选文件失败：" + e);

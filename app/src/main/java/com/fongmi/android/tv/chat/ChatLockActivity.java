@@ -101,6 +101,8 @@ public class ChatLockActivity extends AppCompatActivity {
     private GestureDetector fling;
     private String channel;
     private boolean showMessage;
+    /** 锁屏页当前渲染出来的消息顺序（旧在上、新在下）：点语音时按它组「向下连播」队列 */
+    private List<ChatMessage> displayMessages = new ArrayList<>();
     /** 按下录音瞬间锁定的发送频道：录音途中即使来了新消息，松手也必须发到按下时看到的频道 */
     private String recordingChannel;
     /** 录音期间来过别的频道新消息，先记下，等松手发完再自动切过去 */
@@ -471,16 +473,73 @@ public class ChatLockActivity extends AppCompatActivity {
         }
         List<ChatMessage> asc = new ArrayList<>(list);
         Collections.reverse(asc); // latest() 是降序，页面要旧在上、新在下
+        displayMessages = asc;
         for (ChatMessage m : asc) {
             String plain = m.getPlain(); // 明文只在内存里，不落库
             String body = ChatClient.summary(m);
-            newLine(nickOf(plain, m.mine) + "：" + body,
-                    m.mine ? 0xFF7FB2FF : Color.WHITE, 18);
+            // 语音行可点：点击播出该条，并按设置里的「自动播放语音消息」总开关决定是否自动向下连播
+            boolean voice = "voice".equals(m.kind) && !TextUtils.isEmpty(m.fileId) && !TextUtils.isEmpty(m.channel);
+            newLine(nickOf(plain, m.mine) + "：" + body + (voice ? "  ▶" : ""),
+                    m.mine ? 0xFF7FB2FF : Color.WHITE, 18, voice ? m : null);
         }
         if (messageScroll != null) messageScroll.post(() -> messageScroll.fullScroll(View.FOCUS_DOWN));
     }
 
+    /**
+     * 锁屏页点击某条语音消息（马先生 2026-12-15）：播出这一条；并且按设置里
+     * 「自动播放语音消息（任何状态下）」总开关决定是否**自动向下连播**后续语音。
+     * 开关开着 → 从这条起往后收「其他人发的语音」组成队列走 playChain（与交流页 playVoice 同口径）；
+     * 关着 → 只单条播放，不自动往下。再点正在播的这条 = 停止（与交流页一致）。
+     * 锁屏页只在手机端注册，TV 端无此入口。
+     */
+    private void playLockVoice(ChatMessage m) {
+        if (m == null) return;
+        ChatVoicePlayer player = ChatVoicePlayer.get();
+        if (player.isPlaying(m)) {
+            player.stop();
+            return;
+        }
+        // 总开关关着：只播这一条，不自动向下
+        if (!ChatConfig.autoPlayVoice()) {
+            player.play(m);
+            return;
+        }
+        // 自己发的语音只单条播放，不参与向下连播（与交流页 playVoice 口径一致），
+        // 否则 queue.get(0) 会变成后面第一条别人的语音，点 A 却播了 B
+        if (ChatAdapter.isMine(m, m.getPlain())) {
+            player.play(m);
+            return;
+        }
+        int start = -1;
+        for (int i = 0; i < displayMessages.size(); i++) {
+            ChatMessage x = displayMessages.get(i);
+            if (x == m || (m.id != null && m.id.equals(x.id))) { start = i; break; }
+        }
+        if (start < 0) {
+            player.play(m);
+            return;
+        }
+        // 队列是锁屏页当前这 24 条消息的快照：往下只收「其他人发的语音」，
+        // 文字 / 附件 / 自己发的语音跳过，与交流页的连播口径保持一致。
+        List<ChatMessage> queue = new ArrayList<>();
+        for (int i = start; i < displayMessages.size() && queue.size() < 100; i++) {
+            ChatMessage x = displayMessages.get(i);
+            if (x == null || !"voice".equals(x.kind)) continue;
+            if (ChatAdapter.isMine(x, x.getPlain())) continue;
+            if (TextUtils.isEmpty(x.fileId) || TextUtils.isEmpty(x.channel)) continue;
+            queue.add(x);
+        }
+        if (queue.isEmpty()) player.play(m);
+        else if (queue.size() == 1) player.play(queue.get(0));
+        else player.playChain(queue);
+        DebugLog.d("Chat", "锁屏页点击语音：连播条数=" + queue.size());
+    }
+
     private void newLine(String text, int color, int size) {
+        newLine(text, color, size, null);
+    }
+
+    private void newLine(String text, int color, int size, ChatMessage voice) {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(size); // 消息字体稍放大，锁屏上不用凑近看
@@ -488,6 +547,10 @@ public class ChatLockActivity extends AppCompatActivity {
         t.setPadding(dp(4), dp(7), dp(4), dp(7));
         t.setMaxLines(3);
         t.setEllipsize(TextUtils.TruncateAt.END);
+        if (voice != null) {
+            t.setFocusable(true);
+            t.setOnClickListener(v -> playLockVoice(voice));
+        }
         messageList.addView(t, new LinearLayout.LayoutParams(-1, -2));
     }
 
@@ -568,6 +631,15 @@ public class ChatLockActivity extends AppCompatActivity {
     // ---------- 按住说话：复用交流面板同一套录音与发送链路 ----------
 
     private boolean onVoiceTouch(View v, MotionEvent event) {
+        // 正在播放语音消息时不能录音：闪红返回，不进入录音（马先生 2026-12-15，模仿对讲机）。
+        // 只在「准备按下」这一刻拦：录音已开始后松手/上滑的事件不能被吞，否则停不下来。
+        if (event.getAction() == MotionEvent.ACTION_DOWN && !recorder.isRecording()
+                && ChatVoicePlayer.get().isBusy()) {
+            Toast.makeText(this, "正在播放语音，暂不能录音", Toast.LENGTH_SHORT).show();
+            v.animate().alpha(0.3f).setDuration(90)
+                    .withEndAction(() -> v.animate().alpha(1f).setDuration(90).start()).start();
+            return true;
+        }
         if (TextUtils.isEmpty(channel)) {
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
                 Toast.makeText(this, "请先选择频道", Toast.LENGTH_SHORT).show();

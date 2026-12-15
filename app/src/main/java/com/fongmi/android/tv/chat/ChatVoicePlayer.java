@@ -52,11 +52,20 @@ public class ChatVoicePlayer {
     }
 
     private static final int MAX_CHAIN = 100;
+    /** 响度归一化基准：目标 RMS 电平（dBFS），对应需求里「70dB = 100% 音量」的数字电平约定。
+     *  70dB 是物理声压级，APP 无法测量/设定；改用可测的数字电平，语义一致且可实机验证。 */
+    private static final float TARGET_RMS_DB = -20f;
+    /** 单条语音最大正向补偿量（dB），防止把底噪/极安静的片段拉爆削波 */
+    private static final float MAX_BOOST_DB = 12f;
+    /** 最大衰减量（dB）：离麦克风太近、震耳欲聋的语音压下来，与声音小的拉到同一水准 */
+    private static final float MAX_CUT_DB = 12f;
     private static final ChatVoicePlayer INSTANCE = new ChatVoicePlayer();
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaPlayer player;
     /** >100% 增益用的响度增强器，附着在 MediaPlayer 的 audioSession 上；随 release() 一起释放 */
     private LoudnessEnhancer enhancer;
+    /** 人声降噪器：过滤杂波/杂音、保留主要人声，附着在 audioSession 上（先于增益创建） */
+    private android.media.audiofx.NoiseSuppressor suppressor;
     /** 每次发起播放自增：后台下载/解码回来时用它判断这趟是否已被新的点击或 stop 顶掉 */
     private final AtomicLong token = new AtomicLong();
     private final List<ChatMessage> chain = new ArrayList<>();
@@ -65,7 +74,14 @@ public class ChatVoicePlayer {
     /** 有正在进行的播放意图（含下载 / 解码中）且尚未结束，供「再点一次就停」判断 */
     private volatile boolean active;
     /** 当前这一串是不是「收到新消息自动播放」发起的（辅助开关只在自动播放链路避让影片声音） */
+    /** 全局媒体压制：申请 AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK 期间，系统会让其它 App 自动降音 */
     private volatile boolean autoAssisting;
+    /** 已申请过音频焦点且尚未 abandon：与 autoAssisting 分开，LOSS_TRANSIENT 后仍能正确释放 */
+    private volatile boolean focusRequested;
+    /** 这一趟是不是自动播放语音（sep=true）：手动点开的不做全局压制 */
+    private volatile boolean assistWanted;
+    private android.media.AudioManager audioManager;
+    private android.media.AudioManager.OnAudioFocusChangeListener focusListener;
     private int failStreak;
     private volatile ChatMessage current;
     private volatile WeakReference<ChainListener> chainListener;
@@ -113,8 +129,10 @@ public class ChatVoicePlayer {
 
     /** sep=true 表示这条是自动播放的：开播前先响一声启麦音，再直接播语音 */
     private void play(ChatMessage m, boolean sep) {
-        // 手动点播会顶掉正在进行的自动播放：先把辅助避让收掉，再开新的
+        // sep=true 是 playAuto 发起的自动播放这一串；sep=false（手动点单条）不压别的 App。
+        // 标志在这里定一次，连播续播沿用，不能被 playInternal 的 sep（启麦音标志）覆盖。
         if (!sep) endAutoAssist();
+        assistWanted = sep;
         token.incrementAndGet();
         resetChain();
         playInternal(m, sep);
@@ -143,23 +161,60 @@ public class ChatVoicePlayer {
         }
         // play() 内部会再次取 chain 锁，所以必须放在锁外调用，避免与其它播放入口互相等待
         if (!chainingNow) {
-            beginAutoAssist(); // 辅助开关：自动播放开始前让播放页避让影片声音
             play(m, true);     // 自动播放：先响一声启麦音，再直接播语音
         }
     }
 
-    /** 自动播放开始：辅助开关没开就完全不进这套状态，别发半套事件 */
-    private void beginAutoAssist() {
-        if (!ChatConfig.voiceAssist() || autoAssisting) return;
-        autoAssisting = true;
-        ChatEvent.voiceAssistStart();
+    /**
+     * 全局媒体压制（马先生 2026-12-15）：申请 AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK，
+     * 系统会把**其它 App** 的媒体音量自动 duck 到约 20%（QQ 音乐、B站、本 APP 自己的影片流都算），
+     * 播完 abandon 自动恢复，不用手动记/还原系统音量（崩溃也不会把用户音量锁死在 20%）。
+     *
+     * 关键：语音自己走的是本播放器这条 audio session，是焦点持有者、不会被 duck，
+     * 所以「全局压到 20% 再按语音增益播放」才成立；这正是旧的 player.setVolume() 做不到的
+     * （那只压 APP 内播放器音量，碰不到 QQ 音乐）。
+     *
+     * 时机：只在**真正出声前**（onPrepared）申请，别在下载/解密时就把别人压下去。
+     */
+    private boolean beginAutoAssist() {
+        if (!ChatConfig.voiceAssist() || !assistWanted) return false;
+        if (autoAssisting) return true; // 整串连播期间已持有焦点，续播不重复申请
+        try {
+            if (audioManager == null)
+                audioManager = (android.media.AudioManager) App.get().getSystemService(android.content.Context.AUDIO_SERVICE);
+            if (audioManager == null) return false;
+            if (focusListener == null) focusListener = focusChange -> {
+                // 焦点被抢（LOSS / LOSS_TRANSIENT）：压制暂时失效，但焦点请求仍在系统栈里，
+                // 不能因此跳过 abandon（否则其它 App 会被一直 duck）。GAIN 时恢复压制态。
+                if (focusChange == android.media.AudioManager.AUDIOFOCUS_GAIN) autoAssisting = true;
+                else if (focusChange == android.media.AudioManager.AUDIOFOCUS_LOSS
+                        || focusChange == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) autoAssisting = false;
+            };
+            int r = audioManager.requestAudioFocus(focusListener, android.media.AudioManager.STREAM_MUSIC,
+                    android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
+            if (r != android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                DebugLog.d("Chat", "语音辅助：音频焦点申请未获批准 r=" + r + "，这趟不压制");
+                return false;
+            }
+            focusRequested = true;
+            autoAssisting = true;
+            DebugLog.d("Chat", "语音辅助：全局媒体压制（其它 App duck），语音按增益播放");
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
-    /** 自动播放结束：无论成功/失败/被 stop 都要调，保证播放页一定能恢复 */
+    /** 自动播放结束：无论成功/失败/被 stop / 焦点被抢，都要 abandon，保证别的 App 音量一定能恢复 */
     private void endAutoAssist() {
-        if (!autoAssisting) return;
+        assistWanted = false;
         autoAssisting = false;
-        ChatEvent.voiceAssistEnd();
+        if (!focusRequested) return;
+        focusRequested = false;
+        try {
+            if (audioManager != null && focusListener != null) audioManager.abandonAudioFocus(focusListener);
+        } catch (Throwable ignored) {
+        }
     }
 
     /** 只停手动连播，不动「自动播放语音」的单条播放：切后台时全局自动播放仍按开关继续 */
@@ -174,7 +229,8 @@ public class ChatVoicePlayer {
      * 因 mine 字段没落库而被误当成别人的语音播出来。播完自动收尾，再点当前这条即停止。
      */
     public void playChain(List<ChatMessage> queue) {
-        endAutoAssist(); // 手动连播顶掉自动播放，先恢复影片
+        endAutoAssist(); // 手动连播顶掉自动播放，先恢复其它 App 的音量
+        assistWanted = false; // 手动连播不做全局压制（与"手动点开语音不受影响"一致）
         token.incrementAndGet();
         ChatMessage first;
         // 清空 + 填充 + 置 chaining 必须在同一个同步块内完成：
@@ -209,6 +265,12 @@ public class ChatVoicePlayer {
      * 当前是否正在播这条（再点一次就停，和微信一致）。
      * 不能依赖 player != null：下载 / 解码期间 player 还没创建，那时再点会误判成「没在播」而重启连播。
      */
+    /** 是否正处于一次语音播放意图中（含下载/解密/prepareAsync，出声前也算）。
+     *  供录音入口判断「正在播放语音消息时不能说话」，避免声音串。 */
+    public boolean isBusy() {
+        return active;
+    }
+
     public boolean isPlaying(ChatMessage m) {
         if (m == null || !active || current == null) return false;
         return m == current || (m.id != null && m.id.equals(current.id));
@@ -257,6 +319,7 @@ public class ChatVoicePlayer {
         }
         active = true;
         current = m;
+        // 不在这里改 assistWanted：sep 只是「连播续播要响启麦音」，与「是否自动播放」不是一回事
         // 不在下载/解密前发通知：动画与聚焦只绑「真正出声」那一刻（start().onPrepared），
         // 见下方注释（马先生 2026-12-15）
         final long myToken = token.incrementAndGet();
@@ -306,6 +369,8 @@ public class ChatVoicePlayer {
                 }
             }
             String path = decode(channel, fileId, cipher);
+            // 后台线程顺手测这条语音的数字电平（dBFS RMS），供响度归一化用；测不出返回 NaN 走原增益
+            final float rmsDb = path == null ? Float.NaN : measureRmsDb(path);
             main.post(() -> {
                 if (myToken != token.get()) return;
                 if (path == null) {
@@ -318,10 +383,10 @@ public class ChatVoicePlayer {
                     // stop() 会自增 token 作废这个回调；等待与音频时长对齐，不空等、不重叠。
                     com.fongmi.android.tv.utils.Notify.playVoiceSep();
                     main.postDelayed(() -> {
-                        if (myToken == token.get()) start(path, myToken);
+                        if (myToken == token.get()) start(path, myToken, rmsDb);
                     }, 115);
                 } else {
-                    start(path, myToken);
+                    start(path, myToken, rmsDb);
                 }
             });
         }, "chat-voice").start();
@@ -348,12 +413,108 @@ public class ChatVoicePlayer {
         }
     }
 
+    /**
+     * 后台线程：离线解码 AAC 取 PCM16 算 RMS 电平（dBFS），供响度归一化判断"够不够响"。
+     * 只读前若干帧采样即可代表整条语音的平均响度，避免整条解码拖慢播放；
+     * 任何一步不支持 / 失败都返回 NaN，调用方退回原有增益，绝不影响这条语音正常播。
+     */
+    private float measureRmsDb(String path) {
+        android.media.MediaExtractor ex = null;
+        android.media.MediaCodec codec = null;
+        try {
+            ex = new android.media.MediaExtractor();
+            ex.setDataSource(path);
+            int track = -1;
+            String mime = "";
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                android.media.MediaFormat f = ex.getTrackFormat(i);
+                String m = f.getString(android.media.MediaFormat.KEY_MIME);
+                if (m != null && m.startsWith("audio/")) { track = i; mime = m; break; }
+            }
+            if (track < 0) return Float.NaN;
+            ex.selectTrack(track);
+            android.media.MediaFormat format = ex.getTrackFormat(track);
+            codec = android.media.MediaCodec.createDecoderByType(mime);
+            codec.configure(format, null, null, 0);
+            codec.start();
+            android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+            long sum = 0;
+            long count = 0;
+            boolean inputDone = false;
+            int frames = 0;
+            // 最多处理 64 个输出缓冲（约几秒音频），够估平均响度
+            while (frames++ < 64) {
+                if (!inputDone) {
+                    int in = codec.dequeueInputBuffer(2000);
+                    if (in >= 0) {
+                        java.nio.ByteBuffer buf = codec.getInputBuffer(in);
+                        int n = buf == null ? -1 : ex.readSampleData(buf, 0);
+                        if (n < 0) {
+                            codec.queueInputBuffer(in, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            inputDone = true;
+                        } else {
+                            codec.queueInputBuffer(in, 0, n, ex.getSampleTime(), 0);
+                            ex.advance();
+                        }
+                    }
+                }
+                int out = codec.dequeueOutputBuffer(info, 2000);
+                if (out >= 0) {
+                    java.nio.ByteBuffer pcm = codec.getOutputBuffer(out);
+                    if (pcm != null && info.size > 0) {
+                        pcm.position(info.offset);
+                        pcm.limit(info.offset + info.size);
+                        java.nio.ShortBuffer sb = pcm.order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+                        int remain = sb.remaining();
+                        for (int i = 0; i < remain; i++) {
+                            float v = sb.get(i) / 32768f;
+                            sum += (long) (v * v * 1e8f);
+                            count++;
+                        }
+                    }
+                    codec.releaseOutputBuffer(out, false);
+                    if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                }
+            }
+            if (count == 0) return Float.NaN;
+            double rms = Math.sqrt((double) sum / count / 1e8);
+            if (rms <= 0) return Float.NaN;
+            float db = (float) (20 * Math.log10(rms));
+            DebugLog.d("Chat", "语音响度测量 RMS=" + db + "dBFS");
+            return db;
+        } catch (Throwable ignored) {
+            return Float.NaN;
+        } finally {
+            // stop 抛异常也要把 codec.release() 走到，别让一个 effect 漏掉等 GC
+            if (codec != null) {
+                try { codec.stop(); } catch (Throwable ignored) { }
+                try { codec.release(); } catch (Throwable ignored) { }
+            }
+            try { if (ex != null) ex.release(); } catch (Throwable ignored) { }
+        }
+    }
+
+    /** 系统媒体音量比例（0~1）：读 STREAM_MUSIC 当前/最大档位，读不到按 1 处理 */
+    private float systemVolumeRatio() {
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) App.get().getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return 1f;
+            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            int cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+            if (max <= 0) return 1f;
+            return Math.max(0f, Math.min(1f, cur / (float) max));
+        } catch (Throwable ignored) {
+            return 1f;
+        }
+    }
+
     /** 主线程：MediaPlayer 只在这里创建/播放。播完或出错都会驱动连播接下一条 */
-    private void start(String path, final long myToken) {
+    private void start(String path, final long myToken, float rmsDb) {
         release();
         try {
             player = new MediaPlayer();
-            applyVoiceGain(); // 语音消息播放增益（50~200%，默认 120%）：只作用于这一条语音
+            applyNoiseSuppressor(); // 先降噪（滤杂波杂音、留人声），再做响度归一化增益
+            applyVoiceGain(rmsDb); // 响度归一化补偿 × 用户语音增益：只作用于这一条语音
             player.setDataSource(path);
             player.setOnCompletionListener(mp -> {
                 if (player != mp) return;
@@ -373,11 +534,16 @@ public class ChatVoicePlayer {
             });
             player.setOnPreparedListener(mp -> {
                 if (player != mp || myToken != token.get()) return; // 旧 player / 已被顶掉的一趟
+                // 先申请音频焦点：让其它 App 的媒体音量 duck 下去，**之后**才让语音出声
+                // （需求是"全局压到 20% 之后再播放语音"，顺序不能反）
+                boolean ducked = beginAutoAssist();
                 try {
                     mp.start();
                 } catch (Throwable ignored) {
+                    if (myToken == token.get()) onItemEnded(false); // 别把 active/焦点卡住
                     return;
                 }
+                if (ducked) DebugLog.d("Chat", "语音辅助：已压制其它 App 音量，本条语音按增益播放");
                 // 真正出声的这一刻才驱动气泡动画与列表聚焦（马先生 2026-12-15）：
                 // 只认「能播放出声音」，不问服务端过期 / 本地缓存清理 —— 本地有缓存时
                 // 即使服务端标记过期也照常播，那就该有倒计时和聚焦。
@@ -392,36 +558,55 @@ public class ChatVoicePlayer {
     }
 
     /**
-     * 应用语音消息播放增益（马先生 2026-12-15：语音消息音量偏小，给个 50%~200%、默认 120% 的调整）。
+     * 语音响度归一化 + 系统音量封顶（马先生 2026-12-15），叠乘用户语音增益（50~200%、默认 120%）。
      * 与「间隔提示音音量」完全分开：那只管「滋」那声启麦音，这里只管语音消息本身。
      *
      * MediaPlayer.setVolume 只能衰减（0~1，>1 会被 clamp），所以分两段：
-     *  - gain < 100%：setVolume(gain/100, gain/100) 衰减；
-     *  - gain > 100%：用 LoudnessEnhancer 附着到 player 的 audioSession 做正增益（mB），
-     *    换算 20*log10(倍率) dB → *100 得 mB。设备不支持时静默退回原始音量，绝不让播放崩。
-     *  - 100%：什么都不做，保持原始音量。
+     *  - factor < 1：setVolume(factor, factor) 衰减（声音大的压到恒定水准 / 系统音量封顶）；
+     *  - factor > 1：LoudnessEnhancer 附着到 player 的 audioSession 做正增益（mB），
+     *    换算 20*log10(倍率) dB → *100 得 mB（声音小的加大，但不越过系统主音量）。
+     *  设备不支持时静默退回原始音量，绝不让播放崩。
      */
-    private void applyVoiceGain() {
+    private void applyVoiceGain(float rmsDb) {
         if (player == null) return;
-        int gain = ChatConfig.voiceGain();
+        /*
+         * 响度归一化（马先生 2026-12-15 最终目的）：
+         * 把「离麦克风远、声音小」和「离麦克风近、震耳欲聋」都拉到恒定输出水准，
+         * 且**不能突破系统主音量**——系统 10% 时绝不能补出 80% 的效果。
+         *
+         * ① 目标电平随系统音量缩放：targetDb = TARGET_RMS_DB + 20*log10(系统音量比例)。
+         *    系统 100% → 目标 -20dBFS（"70dB = 100%"）；系统 50% → 约 -26dBFS（"35dB"）。
+         *    系统主音量是播放链路末端的衰减器，数字增益在它之前；把目标按系统比例缩放，
+         *    补偿量就不会抵消系统音量——系统 10% 时绝不会补出 80% 的效果。
+         * ② 双向归一化：normDb = clamp(targetDb - 实测电平, -MAX_CUT_DB, +MAX_BOOST_DB)。
+         *    声音小的加、声音大的减，所有语音对齐同一恒定水准（对应"70dB 基准"）。
+         * ③ 叠乘用户语音增益（50~200%，默认 120%），用户仍可手动微调。
+         */
+        float ratio = systemVolumeRatio();
+        float targetDb = TARGET_RMS_DB + (ratio > 0 ? (float) (20 * Math.log10(ratio)) : -MAX_BOOST_DB);
+        float normDb = 0f;
+        if (!Float.isNaN(rmsDb)) {
+            normDb = Math.max(-MAX_CUT_DB, Math.min(MAX_BOOST_DB, targetDb - rmsDb));
+        }
+        float factor = (float) Math.pow(10, normDb / 20f) * (ChatConfig.voiceGain() / 100f);
+        if (Math.abs(factor - 1f) < 0.01f) return;
         LoudnessEnhancer le = null;
         try {
-            if (gain < 100) {
-                float v = gain / 100f;
-                player.setVolume(v, v);
-            } else if (gain > 100) {
+            if (factor < 1f) {
+                player.setVolume(factor, factor);
+                DebugLog.d("Chat", "语音响度归一化后衰减 ×" + factor + "（系统上限=" + ratio + "）");
+            } else {
                 int sid = player.getAudioSessionId();
                 if (sid == 0) return; // 0 是全局 output mix，需要额外权限；别动它，按原始音量播
-                int mb = (int) (2000 * Math.log10(gain / 100f)); // dB*100 = mB
+                int mb = (int) (2000 * Math.log10(factor)); // dB*100 = mB
                 le = new LoudnessEnhancer(sid);
                 le.setTargetGain(mb);
                 le.setEnabled(true);
                 enhancer = le;
-                DebugLog.d("Chat", "语音增益 +" + mb + "mB（" + gain + "%）");
+                DebugLog.d("Chat", "语音响度归一化 " + normDb + "dB × 用户增益 → +" + mb + "mB（系统上限=" + ratio + "）");
             }
         } catch (Throwable ignored) {
             // 部分盒子 / 老系统没有响度增强效果：退回原始音量，不影响这条语音正常播。
-            // 局部 le 可能已构造但还没赋给字段，这里一并收掉，别留个 effect 等 GC。
             if (le != null) {
                 try {
                     le.release();
@@ -431,6 +616,46 @@ public class ChatVoicePlayer {
             releaseEnhancer();
             // 日志别带异常类名，否则会被「运行报错上报」误判成崩溃，周期性生成误报
             DebugLog.d("Chat", "语音增益不可用，按原始音量播放");
+        }
+    }
+
+    /**
+     * 数字降噪（马先生 2026-12-15）：用系统内置 NoiseSuppressor 过滤语音里的杂波 / 环境杂音、
+     * 保留主要人声，附着到本条语音的 audioSession，并在响度增益之前创建（effect 链按创建顺序，
+     * 先降噪再增益才不会把底噪一起放大）。
+     * 说明：NS 本质是采集端预处理 effect，部分设备的 audio HAL 只允许挂在 AudioRecord 上，
+     * 播放 session 上 create 会返回 null —— 这类设备静默按原音播放，不影响语音正常播。
+     * 任何异常都兜住，绝不让降噪把播放搞崩。
+     */
+    private void applyNoiseSuppressor() {
+        if (player == null) return;
+        android.media.audiofx.NoiseSuppressor ns = null;
+        try {
+            int sid = player.getAudioSessionId();
+            if (sid == 0) return; // 全局 output mix 需要额外权限，别动它
+            ns = android.media.audiofx.NoiseSuppressor.create(sid);
+            if (ns == null) return; // 设备/会话不支持：静默按原音播放，别每条刷日志
+            ns.setEnabled(true);
+            suppressor = ns;
+            ns = null; // 已托管给字段，别在 finally 里误释放
+            DebugLog.d("Chat", "语音降噪：已启用人声降噪");
+        } catch (Throwable ignored) {
+            // 日志别带异常类名，避免被「运行报错上报」误判成崩溃
+        } finally {
+            // create 成功但 setEnabled 失败时，局部变量还没交给字段，这里收掉别漏
+            if (ns != null) {
+                try { ns.release(); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    private void releaseSuppressor() {
+        if (suppressor != null) {
+            try {
+                suppressor.release();
+            } catch (Throwable ignored) {
+            }
+            suppressor = null;
         }
     }
 
@@ -473,6 +698,7 @@ public class ChatVoicePlayer {
 
     /** 仅在持有 chain 锁时调用 */
     private void finishChain() {
+        endAutoAssist(); // 连播整串结束，务必把其它 App 的音量还回去（不能只靠单条结束分支）
         chaining = false;
         active = false;
         chain.clear();
@@ -527,6 +753,7 @@ public class ChatVoicePlayer {
 
     private void release() {
         releaseEnhancer(); // 先撤掉附着在旧 audioSession 上的增益器，别串到下一条 / 别的播放
+        releaseSuppressor(); // 降噪器同理，跟着这一条语音一起释放
         if (player != null) {
             try {
                 player.release();

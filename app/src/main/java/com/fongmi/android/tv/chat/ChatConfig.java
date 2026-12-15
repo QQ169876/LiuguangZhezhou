@@ -306,9 +306,12 @@ public class ChatConfig {
     }
 
     /**
-     * 「自动播放语音」的辅助开关（马先生 2026-12-14）：全屏观影时语音和影片声音会重合、
-     * 哪个也听不清。打开后，自动播放语音期间由播放页按 {@link #voiceAssistMode()} 避让，
-     * 播完自动恢复。默认关，升级后行为不突变。只在「自动播放」这条链路生效，手动点开语音不受影响。
+     * 「自动播放语音」的辅助开关（马先生 2026-12-15 改）：语音与其它 App 的媒体声音
+     * （QQ 音乐、B站、本 APP 的影片等）会重合、哪个也听不清。打开后，**任何界面**自动播放语音时，
+     * 由 ChatVoicePlayer 申请 AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK 让系统把其它 App 音量压到约 20%，
+     * 语音自己按增益播放，播完自动恢复。不再局限于播放页 / 全屏观影，也不再压 player 自身音量。
+     * 默认关（升级不突变）；处理方式已合并为「压制系统音频」一种，默认即压制。
+     * 只在「自动播放」链路生效，手动点开语音不受影响。
      * 属交流设置，参与同步（WebDAV 全量 Prefers / 设置分享码 / 局域网推送）。
      */
     public static boolean voiceAssist() {
@@ -319,10 +322,13 @@ public class ChatConfig {
         Prefers.put(KEY_VOICE_ASSIST, value);
     }
 
-    /** 辅助处理方式：0=暂停视频（播完恢复）、1=压制声音（降低视频音量，播完恢复原音量）。默认 0 */
+    /**
+     * 辅助处理方式（马先生 2026-12-15）：合并为「压制系统音频」一种，默认就生效，
+     * 不再把「暂停」当默认值。旧值/旧同步包里的 PAUSE 一律读成 DUCK，避免升级后行为突变回暂停。
+     * 常量与键保留只为兼容历史数据，设置页不再提供模式选择。
+     */
     public static int voiceAssistMode() {
-        int mode = Prefers.getInt(KEY_VOICE_ASSIST_MODE, VOICE_ASSIST_PAUSE);
-        return mode == VOICE_ASSIST_DUCK ? VOICE_ASSIST_DUCK : VOICE_ASSIST_PAUSE;
+        return VOICE_ASSIST_DUCK;
     }
 
     public static void voiceAssistMode(int value) {
