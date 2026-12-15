@@ -87,6 +87,34 @@ public class ChatActivity extends AppCompatActivity {
     private boolean localRedrawDone;
     /** 语音连播时把列表滚到当前正在播的那条；强引用留在 Activity，播放器里只存弱引用 */
     private ChatVoicePlayer.ChainListener voiceChainListener;
+    /** 当前播放中的语音 id（毫秒倒计时用） */
+    private String lastPlayingId;
+    /** 播放期间每 50ms 直接改当前气泡的文字，不整表刷新、不动滚动位置 */
+    private final Runnable voiceTick = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed() || adapter == null || lastPlayingId == null) return;
+            int remain = com.fongmi.android.tv.chat.ChatVoicePlayer.get().playingRemainMs();
+            if (remain < 0) {
+                // 还没真正开播（下载/解密/prepareAsync 中）：这一拍不显示，但必须续拍，
+                // 否则倒计时永远起不来（mediaPlayer.isPlaying 在 start() 之前恒为 false）
+                com.fongmi.android.tv.App.post(this, 50);
+                return;
+            }
+            List<ChatMessage> all = adapter.items();
+            for (int i = 0; i < all.size(); i++) {
+                ChatMessage m = all.get(i);
+                if (m == null || !lastPlayingId.equals(m.id)) continue;
+                RecyclerView.ViewHolder vh = list.findViewHolderForAdapterPosition(i);
+                if (vh instanceof ChatAdapter.VH) {
+                    TextView t = ((ChatAdapter.VH) vh).text;
+                    t.setText(String.format(java.util.Locale.US, "%.3f\u2033", remain / 1000f));
+                }
+                break;
+            }
+            com.fongmi.android.tv.App.post(this, 50);
+        }
+    };
     private Button voiceBtn;
     private ImageButton switchBtn;
     /** TV 端图标型语音按钮：点一下开始录、再点一下停止发送（遥控器没有按住说话） */
@@ -267,6 +295,7 @@ public class ChatActivity extends AppCompatActivity {
         EventBus.getDefault().unregister(this);
         ChatVoicePlayer.get().setChainListener(null); // 播放器是单例，不能攥着已销毁的 Activity
         voiceChainListener = null;
+        com.fongmi.android.tv.App.removeCallbacks(voiceTick); // 毫秒倒计时别跟着页面泄漏
         recordHandler.removeCallbacks(recordTick);
         recordTicking = false;
         recorder.cancel();
@@ -341,15 +370,43 @@ public class ChatActivity extends AppCompatActivity {
         });
         list.setAdapter(adapter);
         // 连播每换一条就把列表滚到它，用户能看见正在听的是哪一条（不改动列表数据）
-        voiceChainListener = m -> {
-            if (m == null || isFinishing() || isDestroyed() || adapter == null) return;
-            List<ChatMessage> all = adapter.items();
-            for (int i = 0; i < all.size(); i++) {
-                ChatMessage x = all.get(i);
-                if (x == m || (m.id != null && m.id.equals(x.id))) {
-                    list.smoothScrollToPosition(i);
-                    break;
+        voiceChainListener = new ChatVoicePlayer.ChainListener() {
+            @Override
+            public void onChainItem(ChatMessage m) {
+                if (m == null || isFinishing() || isDestroyed() || adapter == null) return;
+                // 连播换条时自动滚到当前条，用户能看见正在听的是哪一条（不改动列表数据）
+                List<ChatMessage> all = adapter.items();
+                for (int i = 0; i < all.size(); i++) {
+                    ChatMessage x = all.get(i);
+                    if (x == m || (m.id != null && m.id.equals(x.id))) {
+                        list.smoothScrollToPosition(i);
+                        break;
+                    }
                 }
+            }
+
+            @Override
+            public void onPlaying(String id) {
+                if (isFinishing() || isDestroyed() || adapter == null) return;
+                com.fongmi.android.tv.App.removeCallbacks(voiceTick);
+                if (id == null) {
+                    // 播完 / 停掉 / 连播结束：把最后那条恢复成静态时长
+                    if (lastPlayingId != null) adapter.refreshVoice(lastPlayingId);
+                    lastPlayingId = null;
+                    return;
+                }
+                if (lastPlayingId != null && !lastPlayingId.equals(id)) adapter.refreshVoice(lastPlayingId);
+                lastPlayingId = id;
+                // 补一次滚动：自动播放单条（playAuto）不走 onChainItem，也能看见正在播的那条
+                List<ChatMessage> all = adapter.items();
+                for (int i = 0; i < all.size(); i++) {
+                    ChatMessage x = all.get(i);
+                    if (x != null && id.equals(x.id)) {
+                        list.smoothScrollToPosition(i);
+                        break;
+                    }
+                }
+                com.fongmi.android.tv.App.post(voiceTick, 50); // 毫秒倒计时开始
             }
         };
         ChatVoicePlayer.get().setChainListener(voiceChainListener);

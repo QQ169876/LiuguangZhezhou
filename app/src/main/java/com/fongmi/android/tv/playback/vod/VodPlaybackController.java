@@ -228,7 +228,9 @@ public class VodPlaybackController {
         for (Flag flag : state.getFlags()) flag.toggle(flag == selected, item);
         historyPolicy.updateEpisode(state.getHistory(), state.getFlag(), item);
         host.renderEpisodeSelection(item);
-        if (host.isFullscreenForPlayback()) host.showEpisodeReady(item);
+        // 马先生 2026-12-15：本集播完自动续播（以及手动点集）的「准备播放：第x集」提示不要了，
+        // 换集是自然衔接、多余；只有跳季 / 换剧（showBingeNext）才提示。
+        // 所以这里不再调 host.showEpisodeReady(item)；接口与两端实现都先留着不动。
         playEpisode(item);
         maybePrepareBinge(); // 还剩没几集就提前备下一部，播完秒接
     }

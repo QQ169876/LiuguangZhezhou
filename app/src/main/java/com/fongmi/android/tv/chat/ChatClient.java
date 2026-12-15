@@ -745,10 +745,23 @@ public class ChatClient {
         return v;
     }
 
-    /** 下载附件到指定文件，返回是否成功 */
+    /** 下载结果原因码：失败时用来把「已过期清理」和「真网络问题」分开说清楚 */
+    public static final int DOWN_OK = 0;
+    public static final int DOWN_GONE = 1;   // 服务端明确说这个附件不存在/已清理
+    public static final int DOWN_FAIL = 2;   // 网络异常 / 服务端故障 / 其它
+
+    /** 下载附件到指定文件，返回是否成功（缩略图、附件等普通调用方用这个） */
     public boolean download(final String channel, final String fileId, final File dest) {
-        if (!LowSpec.chat()) return false;
-        if (ChatConfig.httpBase().isEmpty()) return false; // 没配交流地址时别拼相对 URL
+        return downloadWithReason(channel, fileId, dest) == DOWN_OK;
+    }
+
+    /**
+     * 语音播放专用：把失败原因随本次调用返回，不用全局标志——
+     * 语音下载可能耗时数秒，期间缩略图等别的下载会并发跑，全局标志会串。
+     */
+    public int downloadWithReason(final String channel, final String fileId, final File dest) {
+        if (!LowSpec.chat()) return DOWN_FAIL;
+        if (ChatConfig.httpBase().isEmpty()) return DOWN_FAIL; // 没配交流地址时别拼相对 URL
         try {
             String u = ChatConfig.httpBase() + "/down?room=" + ChatCrypto.room(channel) + "&id=" + fileId;
             Request req = new Request.Builder().url(u).build();
@@ -759,8 +772,12 @@ public class ChatClient {
                         if (r.body() != null) code = new JSONObject(r.body().string()).optString("code");
                     } catch (Exception ignored) {
                     }
-                    DebugLog.d("Chat", "附件下载失败 http=" + r.code() + " code=" + code + " id=" + fileId);
-                    return false;
+                    // 只有 404 / 410（或服务端 code 明说没有）才算「已过期被清理」；
+                    // 401/403/500/502/503/504 是网关或服务端故障，不能误导用户以为文件没了。
+                    int http = r.code();
+                    boolean gone = http == 404 || http == 410 || "not_found".equals(code) || "gone".equals(code);
+                    DebugLog.d("Chat", "附件下载失败 http=" + http + " code=" + code + " gone=" + gone + " id=" + fileId);
+                    return gone ? DOWN_GONE : DOWN_FAIL;
                 }
                 long total = 0;
                 // 流统一 try-with-resources：中途超时 / 断流也能关掉句柄，配合 catch 里的删除，
@@ -777,14 +794,14 @@ public class ChatClient {
                 if (total == 0) {
                     DebugLog.d("Chat", "附件下载为空 id=" + fileId);
                     if (dest.exists()) dest.delete();
-                    return false;
+                    return DOWN_FAIL;
                 }
-                return true;
+                return DOWN_OK;
             }
         } catch (Exception e) {
             DebugLog.d("Chat", "附件下载异常 " + e + " id=" + fileId);
             if (dest.exists()) dest.delete(); // 不留半截文件，避免下次误判为有效缓存
-            return false;
+            return DOWN_FAIL;
         }
     }
 

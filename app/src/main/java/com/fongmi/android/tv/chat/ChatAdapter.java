@@ -217,7 +217,11 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         } else if (voice) {
             // 微信式语音条：圆角胶囊里只放「喇叭 + 时长」，气泡宽度随时长增长（72dp 起步，60 秒封顶约 168dp）
             int dur = voiceSeconds(m, text);
-            display = dur > 0 ? dur + "\u2033" : "语音";
+            // 正在播：把时长换成毫秒级倒计时（如 4.328″），一眼看出当前播的是哪条（马先生 2026-12-15）
+            int remain = com.fongmi.android.tv.chat.ChatVoicePlayer.get().isPlaying(m)
+                    ? com.fongmi.android.tv.chat.ChatVoicePlayer.get().playingRemainMs() : -1;
+            display = remain >= 0 ? String.format(java.util.Locale.US, "%.3f\u2033", remain / 1000f)
+                    : (dur > 0 ? dur + "\u2033" : "语音");
             bindVoiceIcon(h, mine, unplayedVoice);
             float density = h.itemView.getResources().getDisplayMetrics().density;
             h.bubble.setMinimumWidth((int) ((72 + Math.min(dur, 60) * 1.6f) * density));

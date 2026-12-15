@@ -45,6 +45,10 @@ public class ChatVoicePlayer {
     /** 连播每开始播一条回调一次，供交流页把列表滚到当前条；弱引用避免单例持有 Activity */
     public interface ChainListener {
         void onChainItem(ChatMessage m);
+
+        /** 当前正在播的语音 id（null = 播完 / 停掉 / 连播结束），供交流页给气泡加播放动画 */
+        default void onPlaying(String id) {
+        }
     }
 
     private static final int MAX_CHAIN = 100;
@@ -76,6 +80,12 @@ public class ChatVoicePlayer {
     /** 由交流页注册；页面销毁时置 null。调用方需自己持有强引用，否则弱引用会立刻被回收 */
     public void setChainListener(ChainListener l) {
         chainListener = l == null ? null : new WeakReference<>(l);
+    }
+
+    /** 播放状态变化统一从主线程通知出去，交流页据此局部重绘气泡动画 */
+    private void notifyPlaying(String id) {
+        ChainListener l = chainListener == null ? null : chainListener.get();
+        if (l != null) main.post(() -> l.onPlaying(id));
     }
 
     /** 手动单条播放：点击自己发的语音、或用户主动点开走这里，一律清掉可能存在的连播队列。
@@ -187,6 +197,21 @@ public class ChatVoicePlayer {
         return m == current || (m.id != null && m.id.equals(current.id));
     }
 
+    /** 当前这条语音还剩多少毫秒（毫秒级倒计时用）；拿不到进度时返回 -1 */
+    public int playingRemainMs() {
+        MediaPlayer p = player;
+        if (p == null || !active || current == null) return -1;
+        try {
+            if (!p.isPlaying()) return -1;
+            int dur = p.getDuration();
+            int pos = p.getCurrentPosition();
+            if (dur <= 0 || pos < 0) return -1;
+            return Math.max(0, dur - pos);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     private void resetChain() {
         synchronized (chain) {
             chaining = false;
@@ -215,6 +240,7 @@ public class ChatVoicePlayer {
         }
         active = true;
         current = m;
+        notifyPlaying(m.id); // 气泡亮起（含手动点单条、连播首条、历史自动播放）
         final long myToken = token.incrementAndGet();
         final String channel = m.channel;
         final String fileId = m.fileId;
@@ -240,13 +266,22 @@ public class ChatVoicePlayer {
             if (!cipher.exists() || cipher.length() == 0) {
                 DebugLog.d("Chat", "语音本地无缓存，尝试下载 fileId=" + fileId);
                 long t0 = System.currentTimeMillis();
-                boolean ok = ChatClient.get().download(channel, fileId, cipher);
-                DebugLog.d("Chat", "语音下载" + (ok ? "完成" : "失败") + " 耗时=" + (System.currentTimeMillis() - t0) + "ms fileId=" + fileId);
+                // 用带原因码的版本：失败是「已过期清理」还是真·网络异常随本次调用返回，
+                // 不用全局标志，避免语音下载期间的并发缩略图下载把原因串掉
+                int reason = ChatClient.get().downloadWithReason(channel, fileId, cipher);
+                boolean ok = reason == ChatClient.DOWN_OK;
+                final boolean gone = reason == ChatClient.DOWN_GONE;
+                DebugLog.d("Chat", "语音下载" + (ok ? "完成" : "失败") + (gone ? "(服务端已无此附件)" : "")
+                        + " 耗时=" + (System.currentTimeMillis() - t0) + "ms fileId=" + fileId);
                 if (!ok) {
                     main.post(() -> {
                         if (myToken != token.get()) return;
-                        // 不写死「已过期」：网络超时 / 半开连接也会走这里，误报 TTL 清理会让人白等
-                        Toast.makeText(App.get(), "语音暂时无法播放，请检查网络或稍后重试", Toast.LENGTH_SHORT).show();
+                        // 马先生 2026-12-15：本地试旧语音报「网络错误」，其实是过期消息已被清理，
+                        // 提示要说清楚，别让用户以为是网络坏了。
+                        Toast.makeText(App.get(),
+                                gone ? "这条语音已超过保留期被清理，无法播放"
+                                     : "语音暂时无法播放，请检查网络或稍后重试",
+                                Toast.LENGTH_SHORT).show();
                         onItemEnded(false);
                     });
                     return;
@@ -386,6 +421,7 @@ public class ChatVoicePlayer {
                 // 单条播放结束：清掉状态，下次点同一条能正常重播，不会被误当作「再点一次就停」
                 active = false;
                 current = null;
+                notifyPlaying(null); // 倒计时结束，气泡恢复时长
                 endAutoAssist(); // 自动播放那一条播完了，播放页恢复影片
                 return;
             }
@@ -412,6 +448,7 @@ public class ChatVoicePlayer {
         chain.clear();
         chainIndex = -1;
         current = null;
+        notifyPlaying(null); // 连播结束，气泡恢复时长
         ChainListener l = chainListener == null ? null : chainListener.get();
         if (l != null) main.post(() -> l.onChainItem(null)); // null = 连播结束
     }
@@ -420,6 +457,7 @@ public class ChatVoicePlayer {
     public void stop() {
         token.incrementAndGet();
         resetChain();
+        notifyPlaying(null); // 手动停掉，气泡恢复时长
         endAutoAssist(); // 中途被停掉也要恢复影片，别让视频一直暂停 / 低音量
         main.post(this::release);
     }
