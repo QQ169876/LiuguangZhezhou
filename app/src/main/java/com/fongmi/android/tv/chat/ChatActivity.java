@@ -110,12 +110,13 @@ public class ChatActivity extends AppCompatActivity {
                     TextView t = ((ChatAdapter.VH) vh).text;
                     t.setText(String.format(java.util.Locale.US, "%.3f\u2033", remain / 1000f));
                     // 列表重绑（新消息合并 / refreshVoice）会清掉 item 焦点，借这一拍补回来；
-                    // 但用户主动把焦点移到顶栏/底栏（list.findFocus() 为 null）时别抢回来（马先生 2026-12-15）
+                    // 但用户把焦点放在顶栏/底栏（尤其发完消息聚焦输入框，马先生 2026-12-15）
+                    // 或翻到列表里别的条时都不抢，只在列表内无焦点 / 焦点仍属当前播放条时补回来
                     if (com.fongmi.android.tv.utils.Util.isLeanback() && !vh.itemView.isFocused()) {
-                        // 焦点在顶/底栏（list.findFocus() 为 null）或用户翻到列表里别的条时不抢，
-                        // 只在列表内无焦点 / 焦点仍属当前播放条时补回来
+                        View focused = getCurrentFocus();
                         View f = list.findFocus();
-                        if (f == null || f == vh.itemView) vh.itemView.requestFocus();
+                        boolean inBar = focused != null && focused != list && f == null;
+                        if (!inBar && (f == null || f == vh.itemView)) vh.itemView.requestFocus();
                     }
                 }
                 break;
@@ -297,6 +298,22 @@ public class ChatActivity extends AppCompatActivity {
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "清缓存后回到前台，重绘首屏");
             loadHistory();
         }
+    }
+
+    /**
+     * TV 遥控器「菜单键」改绑为发送功能键（马先生 2026-12-15）：在交流主界面按下菜单键，
+     * 直接触发其绑定的「发送」按钮。沿用项目其它页面的 KeyUtil.isMenuKey 口径（ACTION_UP），
+     * 只在 TV 端生效；消费掉按键，别再让系统弹菜单。焦点在列表 / 输入框 / 任何按钮上都有效，
+     * 所以挂在 Activity 的 dispatchKeyEvent，而不是输入框的 OnKeyListener。
+     */
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (com.fongmi.android.tv.utils.Util.isLeanback()
+                && com.fongmi.android.tv.utils.KeyUtil.isMenuKey(event) && sendBtn != null) {
+            sendBtn.performClick();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
@@ -658,8 +675,10 @@ public class ChatActivity extends AppCompatActivity {
             if (m == null || !com.fongmi.android.tv.chat.ChatVoicePlayer.get().isPlaying(m)) return;
             RecyclerView.ViewHolder vh = list.findViewHolderForAdapterPosition(focusTargetPos);
             if (vh != null && vh.itemView != null) {
+                View focused = getCurrentFocus();
                 View f = list.findFocus();
-                if (f == null || f == vh.itemView) vh.itemView.requestFocus();
+                boolean inBar = focused != null && focused != list && f == null;
+                if (!inBar && (f == null || f == vh.itemView)) vh.itemView.requestFocus();
                 return;
             }
             if (focusRetry++ < 8) com.fongmi.android.tv.App.post(this, 100);
@@ -877,8 +896,13 @@ public class ChatActivity extends AppCompatActivity {
         }
         ChatManager.SendResult r = ChatManager.get().sendText(channel, text);
         // 断线 / 投递失败时保留草稿并明确提示，不能像旧版那样无条件清空输入框假装发成功了
-        if (r.ok) input.setText("");
-        else Toast.makeText(this, failMessage("消息", r), Toast.LENGTH_LONG).show();
+        if (r.ok) {
+            input.setText("");
+            // 发完光标默认回到文本输入框（马先生 2026-12-15）：点发送按钮会把焦点带走，
+            // 不补回来的话接着打字就得再按一下遥控器 / 点一下输入框，不科学。
+            // 只 requestFocus，不主动弹软键盘，交给系统按当前输入法状态处理。
+            input.requestFocus();
+        } else Toast.makeText(this, failMessage("消息", r), Toast.LENGTH_LONG).show();
     }
 
     // ---------- TV 点击式语音（点一下开始录、再点一下停止发送） ----------
