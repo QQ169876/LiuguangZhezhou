@@ -109,6 +109,11 @@ public class ChatCrypto {
         return useRoomV2 ? roomV2(channel) : md5(ChatConfig.pepper() + "|" + channel);
     }
 
+    /** 旧版 md5 房间号（双写期比对服务端回的旧哈希用，不受 useRoomV2 开关影响） */
+    public static String roomV1(String channel) {
+        return md5(ChatConfig.pepper() + "|" + channel);
+    }
+
     /** 可逆 room：r_ + base64url(频道名 UTF8 XOR 确定性 keystream)，与服务端 roomcodec.go 同款 */
     public static String roomV2(String channel) {
         if (channel == null) return "";

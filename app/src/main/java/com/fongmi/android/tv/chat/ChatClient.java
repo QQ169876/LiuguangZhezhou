@@ -93,6 +93,9 @@ public class ChatClient {
     private String url;
     private boolean running;
     private int retry;
+    /** 12-17：等服务端 config 帧（含 roomV2 能力）再 join，避免首屏用错房间号格式 */
+    private volatile boolean configReady;
+    private volatile boolean joinDone;
     /** 当前连接所依据的交流设置签名（服务器地址 + 已加入频道），用于同步落地后判断是否要重连 */
     private volatile String settingSig = "";
     /**
@@ -306,11 +309,16 @@ public class ChatClient {
                 if (stale(webSocket)) return;
                 retry = 0;
                 opened = true;
+                configReady = false;
+                joinDone = false;
                 ChatEvent.connected();
-                DebugLog.d("Chat", "WS 已连接，频道数=" + joinedChannels().size());
-                joinRooms();
-                // 断连/进程被杀期间服务端不会重播消息，连上后主动补拉每个频道最新一页
-                refreshAll();
+                DebugLog.d("Chat", "WS 已连接，频道数=" + joinedChannels().size() + "，等待 config 帧确定房间号格式");
+                // 12-17：先等 config 帧（服务端连上即下发，带 roomV2）；老服务端不发 config 时
+                // 1.5s 兜底按旧 md5 join，保证兼容不掉线。
+                App.post(() -> {
+                    if (!opened || joinDone) return;
+                    doJoinAfterConfig();
+                }, 1500);
             }
 
             @Override
@@ -474,6 +482,7 @@ public class ChatClient {
             o.put("room", ChatCrypto.room(channel));
             o.put("id", TextUtils.isEmpty(id) ? UUID.randomUUID().toString().replace("-", "") : id);
             o.put("kind", kind);
+            o.put("cv", com.fongmi.android.tv.BuildConfig.VERSION_CODE); // 12-17：服务端观察旧频道活跃度/自动收口用
             o.put("ct", ChatCrypto.encrypt(channel, payload));
             if (file != null) {
                 JSONObject f = new JSONObject();
@@ -506,6 +515,19 @@ public class ChatClient {
             return false;
         }
         return cur.send(o.toString());
+    }
+
+    /**
+     * 12-17：config 帧到达（或 1.5s 兜底超时）后再 join + 补拉，
+     * 保证 join 用的房间号格式与服务端能力一致；只跑一次。
+     */
+    private void doJoinAfterConfig() {
+        if (!opened || joinDone) return;
+        joinDone = true;
+        DebugLog.d("Chat", "开始 join：configReady=" + configReady + " roomV2=" + ChatCrypto.isRoomV2());
+        joinRooms();
+        // 断连/进程被杀期间服务端不会重播消息，连上后主动补拉每个频道最新一页
+        refreshAll();
     }
 
     /** 交流页可用：当前客户端版本是否满足服务端最低要求 */
@@ -592,6 +614,8 @@ public class ChatClient {
                 boolean v2 = o.optBoolean("roomV2", false);
                 ChatCrypto.setRoomV2(v2);
                 DebugLog.d("Chat", "房间号格式：roomV2=" + v2);
+                configReady = true;
+                doJoinAfterConfig();
                 int min = o.optInt("minClientCode", 0);
                 sMinClientCode = min;
                 DebugLog.d("Chat", "服务端最低客户端版本=" + min + " 本机="
@@ -845,10 +869,10 @@ public class ChatClient {
             DebugLog.d("Chat", "房间号可逆解出频道名 roomV2=true");
             return v2;
         }
+        // 12-17 P0 修：room(ch) 在开 v2 后返回 v2，不能靠它比对旧 md5；
+        // 显式比对 v2 别名与 roomV1(旧 md5) 别名，保证双写期服务端回任一格式都能反查到频道。
         for (String ch : joinedChannels()) {
-            if (ChatCrypto.room(ch).equals(room)) return ch;
-            // 双写期服务端可能回旧哈希，用 md5 别名再比对一次
-            if (ChatCrypto.roomV2(ch).equals(room)) return ch;
+            if (ChatCrypto.roomV2(ch).equals(room) || ChatCrypto.roomV1(ch).equals(room)) return ch;
         }
         return null;
     }
