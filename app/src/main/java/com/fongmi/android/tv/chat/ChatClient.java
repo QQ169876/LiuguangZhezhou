@@ -44,13 +44,21 @@ import org.json.JSONObject;
 /** WSS 中继客户端：连接、重连、收发、分页、附件。 */
 public class ChatClient {
 
+    /**
+     * WS 心跳间隔（马先生 12-16：老投影长连接保活差，放宽超时）。
+     * API<=23 的老设备（如 MStar VMAI M200 / Android 6.0）网络栈待机回包慢，
+     * 25 秒没 pong 就被 OkHttp 判死、频繁重连；放宽到 45 秒。新设备保持 25 秒不变。
+     * ⚠️ 必须声明在 INSTANCE 之前：INSTANCE 构造时会初始化 http 并读本值，
+     * 放后面会因静态初始化顺序读到默认 0 → OkHttp 不发 ping、心跳全关（审查实证）。
+     */
+    private static final int PING_SECONDS = android.os.Build.VERSION.SDK_INT <= 23 ? 45 : 25;
     private static final ChatClient INSTANCE = new ChatClient();
     /** WS 专用：长连接不能设读超时，靠 pingInterval 保活 */
     private final OkHttpClient http = new OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(android.os.Build.VERSION.SDK_INT <= 23 ? 25 : 15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(25, TimeUnit.SECONDS)
+            .pingInterval(PING_SECONDS, TimeUnit.SECONDS)
             .build();
     /**
      * 普通 HTTP（附件上传 / 下载）专用，必须与 WS 分开。
@@ -246,8 +254,22 @@ public class ChatClient {
         restart();
     }
 
+    /** 证书链类失败：老设备根证书库太旧，不认 WSS 证书（API23 老投影实测），重试一万次结果一样 */
+    private static boolean isCertError(Throwable t) {
+        if (t == null) return false;
+        String s = t.toString();
+        return s.contains("CertPathValidatorException") || s.contains("Trust anchor for certification path")
+                || (t instanceof javax.net.ssl.SSLHandshakeException && s.contains("certification path"));
+    }
+
     private void connect() {
         if (!LowSpec.chat()) { running = false; return; }
+        // 本进程已确认 WSS 证书不被信任：所有入口选择（测速/换地址/退避轮换）都让位给明文兜底，
+        // 避免刚切过去又被改回 wss:// 再撞一次墙。
+        if (sslUntrusted) {
+            int legacy = ChatConfig.legacyServerIndex();
+            if (legacy >= 0) ChatConfig.useServer(legacy);
+        }
         String target = ChatConfig.wsUrl();
         if (target.isEmpty()) return;
         url = target;
@@ -296,13 +318,13 @@ public class ChatClient {
             @Override
             public void onClosed(WebSocket webSocket, int code, String reason) {
                 DebugLog.d("Chat", "WS 已关闭 code=" + code + " " + reason);
-                scheduleReconnect(webSocket);
+                scheduleReconnect(webSocket, null);
             }
 
             @Override
             public void onFailure(WebSocket webSocket, Throwable t, Response response) {
                 DebugLog.d("Chat", "WS 失败 " + t);
-                scheduleReconnect(webSocket);
+                scheduleReconnect(webSocket, t);
             }
         });
     }
@@ -316,7 +338,12 @@ public class ChatClient {
         for (String ch : joinedChannels()) pull(ch, 0, true);
     }
 
-    private void scheduleReconnect(WebSocket webSocket) {
+    /** 进程内记住「这台设备不信任 WSS 证书链」，后续重连直接走明文兜底，别每次先撞 3 次 WSS 再退避。
+     *  只在进程内（不落盘）；明文入口下标由 useServer 落盘，冷启动先沿用不撞墙。
+     *  证书修好后的恢复靠 ChatServerProbe 的 https /health 测速：通了才切回 WSS，不永久锁死。 */
+    private static volatile boolean sslUntrusted;
+
+    private void scheduleReconnect(WebSocket webSocket, Throwable t) {
         // 主动 stop()（restart / 退出）触发的关闭回调：running 已是 false，绝不能清状态，
         // 否则会把刚建好的新连接一起抹掉，connected() 长时间误报断线。
         if (!running) return;
@@ -324,6 +351,15 @@ public class ChatClient {
         if (cur != null && cur != webSocket) {
             DebugLog.d("Chat", "忽略旧连接断线回调，当前连接保持");
             return;
+        }
+        // 守卫之后才判证书失败：主动 stop / 旧连接迟到的回调不能把本机误降级
+        if (isCertError(t)) {
+            sslUntrusted = true;
+            int legacy = ChatConfig.legacyServerIndex();
+            if (legacy >= 0) {
+                ChatConfig.useServer(legacy);
+                DebugLog.d("Chat", "证书链不被信任：直接切明文兜底入口，后续重连不再试 WSS");
+            }
         }
         ws = null;
         opened = false;
@@ -336,7 +372,7 @@ public class ChatClient {
         long delay = Math.min(30000L, 1000L << Math.min(retry++, 5));
         // 连续多次连不上才换入口（偶发断线先按退避重试，不来回跳）：三个平替域名 + 旧直连兜底。
         // rotateServer() 落盘下标，随后 connect() 会重读 wsUrl() 并刷新 settingSig；连上后 onOpen 把 retry 归零。
-        if (retry >= 3) {
+        if (retry >= 3 && !sslUntrusted) { // 已确认证书不可用就别再轮到 wss 白撞一次
             String next = ChatConfig.rotateServer();
             DebugLog.d("Chat", "连续连不上，切换交流入口 " + next);
         }

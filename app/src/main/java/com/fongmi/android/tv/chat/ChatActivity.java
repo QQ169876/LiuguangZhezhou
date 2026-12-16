@@ -85,6 +85,8 @@ public class ChatActivity extends AppCompatActivity {
     private boolean pendingReload;
     /** 本轮页面生命周期里已用本机记录兜底重绘过一次，避免反复读库 */
     private boolean localRedrawDone;
+    /** 进程内「列表为空重绘首屏」的冷却时刻：来回切页面别反复刷（12-16 老投影显示混乱） */
+    private static long lastLocalRedraw;
     /** 语音连播时把列表滚到当前正在播的那条；强引用留在 Activity，播放器里只存弱引用 */
     private ChatVoicePlayer.ChainListener voiceChainListener;
     /** 当前播放中的语音 id（倒计时（小数点后一位）用） */
@@ -284,9 +286,13 @@ public class ChatActivity extends AppCompatActivity {
         // 页面被系统回收后重建、历史回包早于本页注册 EventBus、或服务端回了空历史时，
         // 列表会空着不重绘。只读本机聊天库补一次首屏，不发 pull，避免每次进页面多一次历史请求。
         // 每轮页面生命周期最多一次，正常进出（列表非空）完全不触发。
+        // 12-16：老投影上来回切页面时每次都判「列表为空」重绘首屏，看着像内容反复刷。
+        // 加一个进程内 3 秒冷却：同一轮进出不重复重绘；页面真被系统回收重建时仍会补一次。
+        long now = android.os.SystemClock.elapsedRealtime();
         if (!localRedrawDone && !pendingReload && adapter != null && adapter.getItemCount() == 0
-                && !TextUtils.isEmpty(channel)) {
+                && !TextUtils.isEmpty(channel) && now - lastLocalRedraw >= 3000L) {
             localRedrawDone = true;
+            lastLocalRedraw = now;
             com.fongmi.android.tv.utils.DebugLog.d("Chat", "列表为空，本机记录重绘首屏");
             reloadLocalOnly();
         }

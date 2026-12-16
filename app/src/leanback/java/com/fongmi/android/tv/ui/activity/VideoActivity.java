@@ -1180,13 +1180,8 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     }
 
     private void onShare() {
-        String channel = com.fongmi.android.tv.chat.ChatConfig.channel();
-        if (channel.isEmpty()) {
-            Notify.show("请先在交流中设置频道");
-            return;
-        }
-        com.fongmi.android.tv.chat.ChatManager.get().share(channel, getVodName(), getVodPic());
-        Notify.show("已分享到频道：" + channel);
+        // 12-16：先弹频道单选框让用户选分享到哪个已加入频道，不再直接分享到当前频道
+        com.fongmi.android.tv.chat.ChatManager.showShareChannelDialog(this, getVodName(), getVodPic());
     }
 
     private void onRepeat() {

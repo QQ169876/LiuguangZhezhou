@@ -912,6 +912,16 @@ public class ChatConfig {
         return c.get(next);
     }
 
+    /**
+     * 明文兜底入口（旧直连 http://43.165.3.81:50007）在候选里的下标；没有返回 -1。
+     * 给「设备不信任 WSS 证书链」时直接切过去用，别依赖固定下标（候选会随自定义地址变化）。
+     */
+    public static int legacyServerIndex() {
+        List<String> c = serverCandidates();
+        for (int i = 0; i < c.size(); i++) if (c.get(i).startsWith("http://")) return i;
+        return -1;
+    }
+
     public static String wsUrl() {
         String base = activeBase();
         if (base.startsWith("https://")) return "wss://" + base.substring(8) + "/ws";

@@ -126,6 +126,60 @@ public class ChatManager {
         ChatEvent.message(m);
     }
 
+    /**
+     * 播放详情页「分享」入口（马先生 12-16）：先让用户选要分享到哪个已加入频道，
+     * 选中后才发。以前是直接分享到当前频道，没得选。
+     * 两端 VideoActivity 共用这一份，避免频道选择逻辑重复。
+     *
+     * @param activity 用于弹单选框；null / 已结束的 Activity 直接忽略
+     */
+    public static void showShareChannelDialog(android.app.Activity activity, String title, String pic) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        if (!LowSpec.chat()) {
+            com.fongmi.android.tv.utils.Notify.show("当前设备未启用交流模块");
+            return;
+        }
+        // 用与 WS 订阅一致的口径：当前频道 + 已加入列表去重。
+        // 只取 channels() 会漏掉「当前频道但不在已加入列表」（锁屏切频道 / 卡片回写会产生），
+        // 且那时会误报「请先在交流中设置频道」，比旧逻辑还退一步。
+        java.util.List<String> joined = ChatClient.joinedChannels();
+        if (joined.isEmpty()) {
+            com.fongmi.android.tv.utils.Notify.show("请先在交流中设置频道");
+            return;
+        }
+        String cur = ChatConfig.channel();
+        java.util.List<String> chs = joined;
+        CharSequence[] items = new CharSequence[chs.size()];
+        for (int i = 0; i < chs.size(); i++) {
+            items[i] = chs.get(i).equals(cur) ? chs.get(i) + "（当前频道）" : chs.get(i);
+        }
+        // TV 遥控器关键（马先生 12-16 特别叮嘱）：用 setItems 的「方向键移焦点 → 确定键选中并立即执行」，
+        // 不用 setSingleChoiceItems（它只在点击/DPAD_CENTER 时回调、方向键只移焦点不改选中态，
+        // 还得再移到「分享」按钮二次确认，TV 上极易出现「选不到频道」）。
+        // MaterialAlertDialogBuilder 是项目 TV 端一贯用法（见 PushChoice / ClearDialog），
+        // 手机触屏与 TV 遥控器操作方式一致。
+        try {
+            new com.google.android.material.dialog.MaterialAlertDialogBuilder(activity)
+                    .setTitle("选择分享到的频道")
+                    .setItems(items, (d, which) -> {
+                        String channel = chs.get(which);
+                        SendResult r = get().share(channel, title, pic);
+                        if (r != null && r.ok) {
+                            com.fongmi.android.tv.utils.Notify.show("已分享到频道：" + channel);
+                        } else {
+                            // 失败别谎报成功；给用户看人话，不暴露 OFFLINE / LOW_SPEC 这类内部码
+                            String code = r == null ? "" : r.code;
+                            com.fongmi.android.tv.utils.Notify.show(TextUtils.isEmpty(code) || "OFFLINE".equals(code)
+                                    ? "分享未发送：交流服务器未连接" : "分享未发送，请稍后重试");
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Exception ignored) {
+            // 页面正在切换 / 被回收，这次就不弹了
+        }
+    }
+
     /** TV 播放页分享：海报 + 片名 */
     public SendResult share(String channel, String title, String pic) {
         if (!LowSpec.chat()) return result(false, "LOW_SPEC", 0);
