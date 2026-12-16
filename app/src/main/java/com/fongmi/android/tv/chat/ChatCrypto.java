@@ -8,9 +8,8 @@ import java.security.SecureRandom;
 import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
@@ -113,13 +112,58 @@ public class ChatCrypto {
 
     private static byte[] key(String channel) {
         try {
-            PBEKeySpec spec = new PBEKeySpec((channel + "|" + ChatConfig.pepper()).toCharArray(),
-                    ChatConfig.pepper().getBytes(StandardCharsets.UTF_8), ITER, 256);
-            SecretKeyFactory f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
-            return f.generateSecret(spec).getEncoded();
+            // ⚠️ SecretKeyFactory("PBKDF2WithHmacSHA256") 是 Android **API 26+** 才有
+            // （官方文档 SecretKeyFactory 算法表），API 23 老投影（MStar VMAI M200 / Android 6.0）
+            // 会抛 NoSuchAlgorithmException → key() → RuntimeException → decrypt() 静默 catch 返回 ""，
+            // 表现就是「消息收到了但没有内容、语音消息也是错的」（马先生 12-16 反馈）。
+            //
+            // 马先生 12-16 定：**只针对老设备**独立用 Java 自定义实现，新设备保持系统原生实现不变。
+            // 这样主线包行为逐字节不变，只需重发兼容版（legacy）即可修好老投影。
+            // 自定义实现派生结果与原 SecretKeyFactory 逐字节一致（JDK21 四组用例 MATCH），
+            // 密钥不变 → 历史消息、新旧客户端互通全部不受影响。
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                PBEKeySpec spec = new PBEKeySpec((channel + "|" + ChatConfig.pepper()).toCharArray(),
+                        ChatConfig.pepper().getBytes(StandardCharsets.UTF_8), ITER, 256);
+                return javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                        .generateSecret(spec).getEncoded();
+            }
+            return pbkdf2HmacSha256(new String(channel + "|" + ChatConfig.pepper()).getBytes(StandardCharsets.UTF_8),
+                    ChatConfig.pepper().getBytes(StandardCharsets.UTF_8), ITER, 256 / 8);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /** 标准 PBKDF2-HMAC-SHA256（RFC 2898）：dkLen 字节，c 次迭代，salt 为原始字节 */
+    private static byte[] pbkdf2HmacSha256(byte[] password, byte[] salt, int c, int dkLen) throws Exception {
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+        int hLen = mac.getMacLength(); // SHA-256 = 32
+        int l = (dkLen + hLen - 1) / hLen;
+        byte[] dk = new byte[dkLen];
+        byte[] u = new byte[hLen];
+        byte[] t = new byte[hLen];
+        int off = 0;
+        for (int i = 1; i <= l; i++) {
+            mac.init(new javax.crypto.spec.SecretKeySpec(password, "HmacSHA256"));
+            mac.update(salt);
+            mac.update((byte) (i >>> 24));
+            mac.update((byte) (i >>> 16));
+            mac.update((byte) (i >>> 8));
+            mac.update((byte) i);
+            mac.doFinal(u, 0);
+            System.arraycopy(u, 0, t, 0, hLen);
+            for (int j = 1; j < c; j++) {
+                // doFinal 会把 Mac 重置到 init 后的状态，这里无需重复 init / 重建 SecretKeySpec，
+                // 老设备（API23）上省下约 15000 次 ipad/opad 计算
+                mac.update(u);
+                mac.doFinal(u, 0);
+                for (int k = 0; k < hLen; k++) t[k] ^= u[k];
+            }
+            int n = Math.min(hLen, dkLen - off);
+            System.arraycopy(t, 0, dk, off, n);
+            off += n;
+        }
+        return dk;
     }
 
     public static String encrypt(String channel, String plain) {
