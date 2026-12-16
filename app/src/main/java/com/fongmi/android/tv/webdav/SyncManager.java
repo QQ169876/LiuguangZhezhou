@@ -87,6 +87,8 @@ public class SyncManager {
     private static final AtomicLong lastFallback = new AtomicLong();
 
     private static final AtomicBoolean busy = new AtomicBoolean(false);
+    /** 12-17 防误删瞬时状态闸：连续命中次数。只挡第一轮，第二轮库仍空说明是真清空，放行正常流程 */
+    private static final java.util.concurrent.atomic.AtomicInteger emptyLocalGuard = new java.util.concurrent.atomic.AtomicInteger();
     private static final AtomicBoolean dirty = new AtomicBoolean(false);
     private static final AtomicInteger failures = new AtomicInteger();
     private static final AtomicLong playMark = new AtomicLong();
@@ -1206,19 +1208,42 @@ public class SyncManager {
         List<History> lostHistory = lostHistory(base, local, bookRecord);
         List<Keep> lostKeep = lostKeep(base, local, bookFavorite);
         int lost = lostHistory.size() + lostKeep.size();
+        // 12-17：调试模式开着时把防误删判定的每个数值都记下来，出「我没删却弹窗」能直接靠日志追查
+        DebugLog.d("Sync", "防误删入口：base=" + (base == null ? "null" : "有")
+                + " 本机记录=" + local.getData().getHistory().size() + " 本机收藏=" + local.getData().getKeep().size()
+                + " 少掉记录=" + lostHistory.size() + " 少掉收藏=" + lostKeep.size()
+                + " 当前源cid=" + currentCid() + " 账本记录=" + bookRecord.length() + " 账本收藏=" + bookFavorite.length());
         if (lost == 0) return;
+        int localCount = local.getData().getHistory().size() + local.getData().getKeep().size();
+        if (localCount > 0) emptyLocalGuard.set(0); // 库恢复正常，闸清零
+        else if (emptyLocalGuard.incrementAndGet() == 1 && lost > 0) {
+            // 12-17 修「我没删却弹批量删除确认」：两条同步通道共用同一个本机库、互不设锁，
+            // 影视站那边整库覆盖/清空时，WebDAV 这边可能读到「库刚好是空的」瞬时状态，
+            // 于是 base 里所有条目都被算成"本机少了"→ lost 虚高 → 误弹窗。
+            // 只挡**第一轮**：本轮不判不弹、把 lost 救回（一条不删）；下一轮库若仍为空，
+            // 说明是用户真的整批清空了，放行正常的批量删除确认流程，给用户「仍然删除」的出口。
+            DebugLog.d("Sync", "防误删瞬时状态闸首轮命中：本机库为空但基线有 " + lost + " 条，"
+                    + "判定为跨通道覆盖/未加载完的瞬时状态；本轮不弹确认、一条不删，直接救回；"
+                    + "下轮库仍空则按真实清空处理（放行确认）");
+            restore(merged, lostHistory, lostKeep);
+            return;
+        }
         // 分母用「这个同步账号的数据量」，不是本机当前剩多少：换号 / 首次拉数 / 云端覆盖后，
         // 本机数量本来就是失真的，拿它算会把正常的账号差异判成批量删除（马先生 2026-11-15）。
         // base 是按账号分开存的上次同步快照（Owner.baseline），lost 全是从它里面少掉的，天然跟着账号走。
         int total = base == null ? lost : base.getData().getHistory().size() + base.getData().getKeep().size();
         DebugLog.d("Sync", "WebDAV 批量删除判定：账号=" + Owner.id(Owner.DAV) + " 账号数据量=" + total + " 本机少=" + lost);
         // 没设同步 / 刚换账号 / 数量没到批量，守卫自己会放行，这里不用再判
-        if (SyncGuard.allow(lost, total, Owner.DAV)) return;
+        boolean allowed = SyncGuard.allow(lost, total, Owner.DAV);
+        DebugLog.d("Sync", "防误删守卫结果：allow=" + allowed + "（true=放行不弹窗，false=本轮要询问）");
+        if (allowed) return;
         // 数量大就真等用户答完再往下走：确认 → 这一轮就让删除生效（云端和本机一起删）；
         // 拒绝 / 没界面 / 超时 → 按误删救回。
         // 改动前是「先无条件救回、同步照跑」，本机库当场被填回去，用户再点「仍然删除」重跑一趟
         // 时本机已经是满的、一条不缺 —— 删除永远落不了地，删多少回来多少（2026-11-03 马先生的坑）
-        if (!waitAnswer(lostHistory.size(), lostKeep.size(), again)) restore(merged, lostHistory, lostKeep);
+        boolean approved = waitAnswer(lostHistory.size(), lostKeep.size(), again);
+        DebugLog.d("Sync", "防误删表态：approved=" + approved + "（false=按误删救回 " + lost + " 条，一条不删）");
+        if (!approved) restore(merged, lostHistory, lostKeep);
     }
 
     /**
@@ -1238,9 +1263,14 @@ public class SyncManager {
             if (finished.get()) again.run(); // 这趟已经按「不删」收尾了，迟到的确认补跑一轮
         }, latch::countDown);
         try {
-            return latch.await(ANSWER_TIMEOUT, TimeUnit.SECONDS) && approved.get();
+            boolean got = latch.await(ANSWER_TIMEOUT, TimeUnit.SECONDS);
+            boolean ok = got && approved.get();
+            DebugLog.d("Sync", "防误删等表态：got=" + got + " approved=" + ok
+                    + "（时限=" + ANSWER_TIMEOUT + "s，未在时限内表态按不删处理）");
+            return ok;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            DebugLog.d("Sync", "防误删等表态：等待被中断，按不删处理");
             return false;
         } finally {
             finished.set(true);
@@ -1254,6 +1284,7 @@ public class SyncManager {
      * —— 那一轮在本方法之前已经跑过，重复调会把刚点过的确认吃掉。
      */
     private static boolean waitDeleteAnswer(int historyDel, int keepDel) {
+        DebugLog.d("Sync", "云端差异删除询问入口：待删记录=" + historyDel + " 收藏=" + keepDel);
         CountDownLatch latch = new CountDownLatch(1);
         AtomicBoolean approved = new AtomicBoolean(false);
         SyncGuard.ask(historyDel, keepDel, () -> {
@@ -1261,9 +1292,13 @@ public class SyncManager {
             latch.countDown();
         }, latch::countDown);
         try {
-            return latch.await(ANSWER_TIMEOUT, TimeUnit.SECONDS) && approved.get();
+            boolean got = latch.await(ANSWER_TIMEOUT, TimeUnit.SECONDS);
+            boolean ok = got && approved.get();
+            DebugLog.d("Sync", "云端差异删除等表态：got=" + got + " approved=" + ok + "（未在时限内表态按不删处理）");
+            return ok;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            DebugLog.d("Sync", "云端差异删除等表态：等待被中断，按不删处理");
             return false;
         }
     }
@@ -1302,9 +1337,18 @@ public class SyncManager {
     /** 把「先不删」的那批补回这次上传的结果：网盘留着，本机也跟着恢复 */
     private static void restore(WebDavData merged, List<History> history, List<Keep> keep) {
         Set<String> historyKeys = keys(merged.getData().getHistory(), SyncManager::key);
-        for (History item : history) if (!historyKeys.contains(key(item))) merged.getData().getHistory().add(item);
+        int backHistory = 0, backKeep = 0;
+        for (History item : history) if (!historyKeys.contains(key(item))) {
+            merged.getData().getHistory().add(item);
+            backHistory++;
+        }
         Set<String> keepKeys = keys(merged.getData().getKeep(), SyncManager::key);
-        for (Keep item : keep) if (!keepKeys.contains(key(item))) merged.getData().getKeep().add(item);
+        for (Keep item : keep) if (!keepKeys.contains(key(item))) {
+            merged.getData().getKeep().add(item);
+            backKeep++;
+        }
+        DebugLog.d("Sync", "防误删救回：待补 " + history.size() + " 条记录/" + keep.size() + " 条收藏，"
+                + "实际补回 " + backHistory + " 条记录/" + backKeep + " 条收藏（已存在的去重不重复加）");
     }
 
     private static boolean apply(WebDavData merged, WebDavData local) {

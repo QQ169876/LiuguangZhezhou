@@ -7,6 +7,8 @@ import android.os.SystemClock;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.BuildConfig;
+import com.fongmi.android.tv.Updater;
 import com.fongmi.android.tv.ui.activity.PlaybackActivity;
 import com.fongmi.android.tv.utils.DebugLog;
 import com.fongmi.android.tv.utils.Notify;
@@ -83,6 +85,8 @@ public class ChatClient {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, Integer> limits = new HashMap<>();
     private long maxBytes = 1L << 30;
+    /** 12-17：服务端要求的交流模块最低客户端版本；低于它交流模块无法正常工作 */
+    private static volatile int sMinClientCode = 0;
     private WebSocket ws;
     /** WS 是否已完成握手：newWebSocket() 返回时 ws 就非 null，但此时还没连上，不能算「可发送」 */
     private volatile boolean opened;
@@ -504,6 +508,69 @@ public class ChatClient {
         return cur.send(o.toString());
     }
 
+    /** 交流页可用：当前客户端版本是否满足服务端最低要求 */
+    public static boolean isChatClientTooOld() {
+        return sMinClientCode > BuildConfig.VERSION_CODE;
+    }
+
+    /** 12-17：本次启动已弹过强制更新提示，重连/再收 config 帧不重复弹 */
+    private static volatile boolean sForceUpdateShown;
+    private static int sForceRetry;
+
+    /**
+     * 12-17 强制更新提示：服务端下发的 minClientCode 高于本机版本时调一次。
+     * 关键口径：这是**客户端版本有最低需求**才能匹配交流服务端，不是"服务端不对"。
+     *
+     * 不直接走 Updater.force().start()：它会先弹「正在检测更新…」把本提示覆盖掉
+     * （审查实证），且首页那轮 start() 会跟它抢 busy 闸。这里先弹一个明确的
+     * MaterialAlertDialog（标题 + 说明「不更新交流模块无法正常工作」），
+     * 用户点「去更新」才触发 Updater 的强制检查，探测/下载/安装框仍由 Updater 负责。
+     * 冷启动时 App.activity() 可能还没赋值（WS 连得比首个 Activity 早），
+     * 用有限次延迟重试补触发，不依赖"下次还会再发 config 帧"（实际不会）。
+     */
+    private static void forceUpdateForChat() {
+        if (sForceUpdateShown) return;
+        App.post(() -> tryShowForceUpdate());
+    }
+
+    private static void tryShowForceUpdate() {
+        if (sForceUpdateShown) return;
+        android.app.Activity top = App.activity();
+        if (!(top instanceof androidx.fragment.app.FragmentActivity) || top.isFinishing() || top.isDestroyed()) {
+            if (sForceRetry++ < 10) {
+                DebugLog.d("Chat", "强制更新提示：顶层页面未就绪，延迟重试 " + sForceRetry);
+                App.post(() -> tryShowForceUpdate(), 1000);
+            } else {
+                DebugLog.d("Chat", "强制更新提示：重试 10 次仍无可用页面，等下次重连再判");
+            }
+            return;
+        }
+        androidx.fragment.app.FragmentActivity act = (androidx.fragment.app.FragmentActivity) top;
+        try {
+            if (act.getSupportFragmentManager().isStateSaved()) {
+                if (sForceRetry++ < 10) App.post(() -> tryShowForceUpdate(), 1000);
+                return;
+            }
+            sForceUpdateShown = true;
+            DebugLog.d("Chat", "强制更新提示弹出：服务端最低=" + sMinClientCode + " 本机=" + BuildConfig.VERSION_CODE);
+            new com.google.android.material.dialog.MaterialAlertDialogBuilder(act)
+                    .setTitle(com.fongmi.android.tv.R.string.chat_min_version_title)
+                    .setMessage(com.fongmi.android.tv.R.string.chat_min_version_msg)
+                    .setCancelable(false)
+                    .setPositiveButton(com.fongmi.android.tv.R.string.update_confirm, (d, w) -> {
+                        DebugLog.d("Chat", "强制更新提示：用户点「去更新」，交给 Updater");
+                        try {
+                            Updater.create().force().start(act);
+                        } catch (Throwable t) {
+                            DebugLog.d("Chat", "强制更新提示：触发 Updater 未成功 " + t);
+                        }
+                    })
+                    .show();
+        } catch (Throwable t) {
+            DebugLog.d("Chat", "强制更新提示弹出未成功 " + t);
+        }
+    }
+
     private void handle(String text) {
         try {
             JSONObject o = new JSONObject(text);
@@ -519,6 +586,13 @@ public class ChatClient {
                     }
                 }
                 maxBytes = o.optLong("maxBytes", maxBytes);
+                // 12-17 马先生：客户端启动时检测服务端最低版本需求，不满足就弹强制更新并提示。
+                // 口径澄清：不是"匹配的服务端不对"，而是**客户端版本有最低需求**才能匹配交流服务端。
+                int min = o.optInt("minClientCode", 0);
+                sMinClientCode = min;
+                DebugLog.d("Chat", "服务端最低客户端版本=" + min + " 本机="
+                        + BuildConfig.VERSION_CODE + " 需要更新=" + (min > BuildConfig.VERSION_CODE));
+                if (min > BuildConfig.VERSION_CODE) forceUpdateForChat();
                 ChatEvent.config();
             } else if ("msg".equals(t)) {
                 onRemote(o.optJSONObject("msg"));
@@ -539,7 +613,10 @@ public class ChatClient {
             } else if ("history".equals(t)) {
                 onHistory(o);
             } else if ("error".equals(t)) {
-                ChatEvent.error(o.optString("code"), o.optString("msg"));
+                String code = o.optString("code");
+                // 12-16 昵称黑名单：服务端拒绝这条消息，带上 id 撤回本地占位，别留"发送无效却挂在屏上"的幽灵气泡
+                if ("NICK_FORBIDDEN".equals(code)) com.fongmi.android.tv.chat.ChatManager.rollbackSend(o.optString("id"));
+                ChatEvent.error(code, o.optString("msg"));
             }
         } catch (Exception ignored) {
         }

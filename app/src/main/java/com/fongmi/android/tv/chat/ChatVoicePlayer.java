@@ -495,6 +495,7 @@ public class ChatVoicePlayer {
     }
 
     /** 系统媒体音量比例（0~1）：读 STREAM_MUSIC 当前/最大档位，读不到按 1 处理 */
+    /** 系统媒体音量比例：原响度归一化算法用；12-16 起归一化暂不启用，方法保留以便以后恢复 */
     private float systemVolumeRatio() {
         try {
             android.media.AudioManager am = (android.media.AudioManager) App.get().getSystemService(Context.AUDIO_SERVICE);
@@ -558,13 +559,14 @@ public class ChatVoicePlayer {
     }
 
     /**
-     * 语音响度归一化 + 系统音量封顶（马先生 2026-12-15），叠乘用户语音增益（50~200%、默认 120%）。
+     * 语音消息音量：当前只按用户语音增益（50~500%、默认 120%）播放（马先生 12-16 定，
+     * 响度归一化整套暂不启用、代码保留在系统内，见方法内注释）。
      * 与「间隔提示音音量」完全分开：那只管「滋」那声启麦音，这里只管语音消息本身。
      *
      * MediaPlayer.setVolume 只能衰减（0~1，>1 会被 clamp），所以分两段：
-     *  - factor < 1：setVolume(factor, factor) 衰减（声音大的压到恒定水准 / 系统音量封顶）；
+     *  - factor < 1：setVolume(factor, factor) 衰减；
      *  - factor > 1：LoudnessEnhancer 附着到 player 的 audioSession 做正增益（mB），
-     *    换算 20*log10(倍率) dB → *100 得 mB（声音小的加大，但不越过系统主音量）。
+     *    换算 20*log10(倍率) dB → *100 得 mB；
      *  设备不支持时静默退回原始音量，绝不让播放崩。
      */
     private void applyVoiceGain(float rmsDb) {
@@ -580,21 +582,31 @@ public class ChatVoicePlayer {
          *    补偿量就不会抵消系统音量——系统 10% 时绝不会补出 80% 的效果。
          * ② 双向归一化：normDb = clamp(targetDb - 实测电平, -MAX_CUT_DB, +MAX_BOOST_DB)。
          *    声音小的加、声音大的减，所有语音对齐同一恒定水准（对应"70dB 基准"）。
-         * ③ 叠乘用户语音增益（50~200%，默认 120%），用户仍可手动微调。
+         * ③ 叠乘用户语音增益（50~500%，默认 120%），用户仍可手动微调。
          */
-        float ratio = systemVolumeRatio();
-        float targetDb = TARGET_RMS_DB + (ratio > 0 ? (float) (20 * Math.log10(ratio)) : -MAX_BOOST_DB);
+        /*
+         * 12-16 马先生：视频声音够大（系统音量按视频调的），但语音消息特别小，
+         * 增益拉到 200% 也"有效果但不明显"。根因是归一化把语音主动压到 ×0.25~0.49，
+         * 用户增益只是乘在这个被压过的值上，绝对量仍小。
+         *
+         * ⚠️ 马先生 12-16 定：**归一化这套先不用，但代码保留在系统内，以后要用了再说**；
+         * 不要加开关。所以原算法整体留在下方注释里（一段不改），当前 normDb 恒为 0，
+         * 语音只按用户语音增益播放 → 50~500% 的调节幅度才明显。
+         * 以后要恢复，把下面这段取消注释、并删掉 normDb=0 这行即可。
+         *
+         * 原响度归一化算法（12-15，暂不启用，保留备查）：
+         *   float ratio = systemVolumeRatio();
+         *   float targetDb = TARGET_RMS_DB + (ratio > 0 ? (float) (20 * Math.log10(ratio)) : -MAX_BOOST_DB);
+         *   normDb = Math.max(-MAX_CUT_DB, Math.min(MAX_BOOST_DB, targetDb - rmsDb));
+         */
         float normDb = 0f;
-        if (!Float.isNaN(rmsDb)) {
-            normDb = Math.max(-MAX_CUT_DB, Math.min(MAX_BOOST_DB, targetDb - rmsDb));
-        }
         float factor = (float) Math.pow(10, normDb / 20f) * (ChatConfig.voiceGain() / 100f);
         if (Math.abs(factor - 1f) < 0.01f) return;
         LoudnessEnhancer le = null;
         try {
             if (factor < 1f) {
                 player.setVolume(factor, factor);
-                DebugLog.d("Chat", "语音响度归一化后衰减 ×" + factor + "（系统上限=" + ratio + "）");
+                DebugLog.d("Chat", "语音按用户增益衰减 ×" + factor + "（增益=" + ChatConfig.voiceGain() + "%）");
             } else {
                 int sid = player.getAudioSessionId();
                 if (sid == 0) return; // 0 是全局 output mix，需要额外权限；别动它，按原始音量播
@@ -603,7 +615,7 @@ public class ChatVoicePlayer {
                 le.setTargetGain(mb);
                 le.setEnabled(true);
                 enhancer = le;
-                DebugLog.d("Chat", "语音响度归一化 " + normDb + "dB × 用户增益 → +" + mb + "mB（系统上限=" + ratio + "）");
+                DebugLog.d("Chat", "语音用户增益 " + ChatConfig.voiceGain() + "% → +" + mb + "mB");
             }
         } catch (Throwable ignored) {
             // 部分盒子 / 老系统没有响度增强效果：退回原始音量，不影响这条语音正常播。

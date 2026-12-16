@@ -104,8 +104,16 @@ public final class SyncGuard {
      * @param total 这个同步账号自己的数据量（云端 / 站点那份），不是本机当前剩多少
      */
     public static synchronized boolean allow(int deletes, int total, int channel) {
-        if (!Owner.syncable(channel)) return true; // 没设置这一项同步：整个忽略
+        // 12-17：调试模式开着时把每一道闸的判定数值与放行原因都记下来，出「为何弹/为何没弹」能直接追查
+        boolean risky = risky(deletes, total);
+        DebugLog.d("Sync", "守卫判定：通道=" + channel + " 少=" + deletes + " 账号数据量=" + total
+                + " risky=" + risky + "（阈值 MIN_COUNT=" + MIN_COUNT + " MIN_TOTAL=" + MIN_TOTAL + "）");
+        if (!Owner.syncable(channel)) {
+            DebugLog.d("Sync", "守卫放行：该通道未设置同步，整套忽略");
+            return true;
+        }
         if (approved != null && approved.equals(signOf(deletes))) {
+            DebugLog.d("Sync", "守卫放行：上一轮用户已确认同规模删除，本轮照删不再弹");
             approved = null;
             return true;
         }
@@ -115,10 +123,15 @@ public final class SyncGuard {
             Prefers.put(PREF_ACCOUNT + channel, scope);
             approved = null; // 上一个账号点过的「仍然删除」不带到新账号
             declined = null;
-            if (!account.isEmpty()) DebugLog.d("Sync", "同步账号已变化（" + Owner.id(channel) + "）：这轮按换号处理，不弹批量删除确认");
+            DebugLog.d("Sync", "守卫放行：同步账号已变化（" + Owner.id(channel) + "），按换号处理不弹确认");
             return true;
         }
-        return !risky(deletes, total);
+        if (!risky) {
+            DebugLog.d("Sync", "守卫放行：未达批量阈值，正常同步不弹确认");
+            return true;
+        }
+        DebugLog.d("Sync", "守卫判定：达批量阈值，本轮需要弹窗确认");
+        return false;
     }
 
     /**
@@ -139,12 +152,15 @@ public final class SyncGuard {
         String sign = signOf(historyDel + keepDel);
         // 刚才已经为同样的规模拒过一次，别每次同步都来烦人；过了 TTL 再问，真想删还有机会点
         if (sign.equals(declined) && System.currentTimeMillis() - declinedAt < DECLINE_TTL) {
+            DebugLog.d("Sync", "防误删弹窗：30 分钟内同规模已拒过，本轮跳过不弹（按不删处理）sign=" + sign);
             if (onPass != null) onPass.run();
             return;
         }
+        DebugLog.d("Sync", "防误删弹窗：准备询问 记录=" + historyDel + " 收藏=" + keepDel + " sign=" + sign);
         App.post(() -> {
             Activity activity = App.activity();
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+                DebugLog.d("Sync", "防误删弹窗：无可用界面（activity=" + activity + "），按不删处理并提示保留");
                 if (onPass != null) onPass.run();
                 skipped(historyDel, keepDel);
                 return;
@@ -154,6 +170,7 @@ public final class SyncGuard {
                         .setTitle(R.string.sync_guard_title)
                         .setMessage(ResUtil.getString(R.string.sync_guard_message, historyDel, keepDel))
                         .setNegativeButton(R.string.sync_guard_keep, (dialog, which) -> {
+                            DebugLog.d("Sync", "防误删弹窗：用户选择「先不删」，保留 " + (historyDel + keepDel) + " 条");
                             declined = sign;
                             declinedAt = System.currentTimeMillis();
                             if (onPass != null) onPass.run();

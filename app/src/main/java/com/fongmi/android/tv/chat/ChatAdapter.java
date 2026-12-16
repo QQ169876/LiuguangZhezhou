@@ -206,6 +206,9 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         }
         // 昵称独立一行，气泡里只放消息正文（马先生 2026-12-02）
         h.nick.setText(nickOf(text, mine));
+        // 12-16 管理员群发：服务端发的消息 payload.dev="admin"，昵称「管理员」标红。
+        // 复用 ViewHolder 必须显式恢复默认色，否则红色会串到其它条目。
+        h.nick.setTextColor(isAdminMessage(text) ? 0xFFFF4444 : 0xFF9AA0A6);
         String display;
         if ("share".equals(m.kind)) {
             try {
@@ -246,6 +249,15 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
                 display = text;
             }
         }
+        // 手机端长按文字消息可复制 / 选取 / 全选（马先生 12-16 定，下轮发版）。
+        // 用 TextView 原生 textIsSelectable，系统自带「复制/全选/选择」菜单与光标手柄，包体零增量。
+        // ⚠️ 马先生 12-16 补充：**只有纯文本消息**才有这套菜单。
+        // 分享 / 设置分享码 / 语音 / 附件这几类是「带功能的文字消息」，本来就有点按动作，
+        // 长按复制菜单对它们没意义还会抢事件，一律 setTextIsSelectable(false)。
+        // TV 端一律关，遥控器没有长按选取语义，且要保留 h.itemView 的焦点高亮。
+        boolean textKind = !"share".equals(m.kind) && !"setting".equals(m.kind)
+                && !voice && !"file".equals(m.kind);
+        h.text.setTextIsSelectable(!com.fongmi.android.tv.utils.Util.isLeanback() && textKind);
         h.text.setText(display);
         h.text.setAlpha(1f);
         bindThumb(h, m);
@@ -308,6 +320,16 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     }
 
     /** 昵称从各类消息 payload 统一取；老消息 / 解析失败时给个占位，保证「昵称行 + 正文」版式一致 */
+    /** 管理员群发消息：服务端构造的 payload.dev 固定为 "admin"（客户端据此把昵称标红） */
+    private static boolean isAdminMessage(String plain) {
+        if (plain == null || plain.isEmpty()) return false;
+        try {
+            return "admin".equals(new org.json.JSONObject(plain).optString("dev", ""));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static String nickOf(String plain, boolean mine) {
         String nick = "";
         if (plain != null && !plain.isEmpty()) {

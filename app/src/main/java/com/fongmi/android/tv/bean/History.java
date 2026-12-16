@@ -491,7 +491,10 @@ public class History implements Diffable<History> {
     public boolean isSameContent(History other) {
         // 12-16 动态刷新：进度 / 集数 / 片尾等同步会写入的字段都要参与内容判据，
         // 否则「同 key 仅进度变了」时 BaseDiffAdapter / BaseDiffCallback 不会重绑，集数文字刷不出来。
-        return getVodName().equals(other.getVodName()) && getVodPic().equals(other.getVodPic())
+        // 12-16 补：同步落库的数据里片名/海报可能为 null，直接 .equals 会在
+        // ArrayObjectAdapter.setItems 的 areContentsTheSame 里 NPE（23:53 Sony 三连 crash 实证）
+        return java.util.Objects.equals(getVodName(), other.getVodName())
+                && java.util.Objects.equals(getVodPic(), other.getVodPic())
                 && getCreateTime() == other.getCreateTime() && getPosition() == other.getPosition()
                 && getDuration() == other.getDuration() && getOpening() == other.getOpening()
                 && getEnding() == other.getEnding()

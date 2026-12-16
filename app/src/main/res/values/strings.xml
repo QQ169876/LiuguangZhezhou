@@ -875,4 +875,6 @@
     <string name="low_spec_ai">AI models</string>
     <string name="low_spec_enable">Enabled</string>
     <string name="low_spec_disable">Disabled</string>
+    <string name="chat_min_version_title">Chat module needs an update</string>
+    <string name="chat_min_version_msg">This client version is too old for the chat server. Please update, otherwise the chat module will not work and messages cannot be sent or received.</string>
 </resources>

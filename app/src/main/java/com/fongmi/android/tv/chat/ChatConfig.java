@@ -106,12 +106,13 @@ public class ChatConfig {
     private static final String KEY_SEP_VOLUME = "chat_sep_volume";
     /** 间隔提示音的基准电平：100% 时用这个值，50% 正好是原来的一半（约 -6dB），0% 直接不响 */
     public static final float SEP_VOLUME_BASE = 0.85f;
-    /** 语音消息播放增益（50~200，默认 120）：只作用于 MediaPlayer 播语音消息本身，
+    /** 语音消息播放增益（50~500，默认 120）：只作用于 MediaPlayer 播语音消息本身，
      *  与「间隔提示音音量」是两套。手机与 TV 扬声器 / 功放差异大，每台设备各自调，本机独有，
      *  见 isLocalOnlyKey() ⑮。马先生 2026-12-15：反馈语音消息音量偏小，默认给 120%。 */
     private static final String KEY_VOICE_GAIN = "chat_voice_gain";
     public static final int VOICE_GAIN_MIN = 50;
-    public static final int VOICE_GAIN_MAX = 200;
+    /** 马先生 12-16：投影/主线 TV 上语音偏小，增益上限从 200% 提到 500% */
+    public static final int VOICE_GAIN_MAX = 500;
     public static final int VOICE_GAIN_DEFAULT = 120;
     /** 未播放的语音消息 id（只记别人发来、本机还没播完的）：气泡用亮一档的蓝区分。
      *  本机独有，不参与任何同步；只存未播的，历史 / 老版本消息默认算已听，升级后不会满屏变色。 */
@@ -379,6 +380,7 @@ public class ChatConfig {
      * 「滋」间隔提示音音量：0~100（百分比），默认 50。
      * 只作用于自动播放语音前 / 连续语音之间那一声启麦音，不动「光」/ 猫叫那条新消息提示音。
      * 100% 等于原来的固定电平 0.85f，50% 就是它的一半（约 -6dB），0% 完全静音（但仍保留分隔节奏）。
+     * 马先生 12-16：选值往下按 5% 递增补档（0/5/10/15/20/25/50/75/100），方便压到很小声。
      * 手机与 TV 的扬声器 / 功放差异很大，这项是每台设备各自的听感偏好，本机独有、不参与任何同步，
      * 也不进设置分享码与备份还原 —— 同步过去等于把一台设备的音量硬套到另一台上。
      * 读取时钳制到 0~100：老版本同步包、分享码、备份里若混进越界值也不至于让 SoundPool 报错。
@@ -393,11 +395,11 @@ public class ChatConfig {
     }
 
     /**
-     * 语音消息播放增益：50~200（百分比），默认 120。
+     * 语音消息播放增益：50~500（百分比），默认 120。
      * 100% = 原始音量；<100% 用 MediaPlayer.setVolume 衰减，>100% 用 LoudnessEnhancer 提升。
      * 只作用于语音消息本身，不影响「滋」间隔提示音、也不影响影片 / 提示音的音量。
      * 每台设备扬声器 / 功放不同，属本机听感偏好，本机独有、不参与任何同步与推送。
-     * 读取时钳制到 50~200：老版本同步包 / 备份里若混进越界值也不至于让增益器报错。
+     * 读取时钳制到 50~500：老版本同步包 / 备份里若混进越界值也不至于让增益器报错。
      */
     public static int voiceGain() {
         int v = Prefers.getInt(KEY_VOICE_GAIN, VOICE_GAIN_DEFAULT);

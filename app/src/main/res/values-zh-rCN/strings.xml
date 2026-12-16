@@ -865,4 +865,6 @@
     <string name="low_spec_ai">大模型</string>
     <string name="low_spec_enable">启用</string>
     <string name="low_spec_disable">禁用</string>
+    <string name="chat_min_version_title">交流模块需要更新</string>
+    <string name="chat_min_version_msg">当前客户端版本过低，不匹配交流服务端。请更新到最新版，否则交流模块将无法正常工作、无法收发消息。</string>
 </resources>

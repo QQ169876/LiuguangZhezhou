@@ -862,4 +862,6 @@
     <string name="low_spec_ai">大模型</string>
     <string name="low_spec_enable">啟用</string>
     <string name="low_spec_disable">停用</string>
+    <string name="chat_min_version_title">交流模組需要更新</string>
+    <string name="chat_min_version_msg">目前用戶端版本過低，不匹配交流服務端。請更新到最新版，否則交流模組將無法正常運作、無法收發訊息。</string>
 </resources>

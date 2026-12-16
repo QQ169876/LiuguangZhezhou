@@ -71,7 +71,7 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox noVoiceFullBox;
     private TextView voiceHint;
     private CheckBox voiceAssistBox;
-    /** 语音消息播放增益：50~200，默认 120。选中即落盘，本机独有、不参与同步 */
+    /** 语音消息播放增益：50~500，默认 120。选中即落盘，本机独有、不参与同步 */
     private Button voiceGainBtn;
     private int pendingVoiceGain;
     private CheckBox badgeBox;
@@ -798,7 +798,9 @@ public class ChatSettingActivity extends AppCompatActivity {
 
     /** 「滋」间隔提示音音量单选：选中即按该音量试听一声并即时落地；本机独有，不参与同步 */
     private void chooseSepVolume() {
-        final int[] values = {0, 25, 50, 75, 100};
+        // 马先生 12-16：往下按 5% 递增补档（0/5/10/15/20/25/50/75/100），可压到很小声；
+        // 0% 静音档仍保留（不发声但保留语音间隔节奏）
+        final int[] values = {0, 5, 10, 15, 20, 25, 50, 75, 100};
         String[] labels = new String[values.length];
         for (int i = 0; i < values.length; i++) {
             labels[i] = values[i] + "%"
@@ -806,16 +808,16 @@ public class ChatSettingActivity extends AppCompatActivity {
                     + (values[i] == 50 ? "（默认，原来的一半）" : "")
                     + (values[i] == 100 ? "（原来的音量）" : "");
         }
-        int current = 0;
-        for (int i = 0; i < values.length; i++) if (values[i] == pendingSepVolume) current = i;
+        // 12-16：TV 遥控器上 setSingleChoiceItems 的方向键只移焦点、不触发回调，
+        // 容易「以为选了其实没落盘」。改成 setItems 点选即执行（与分享选频道同一套 TV 口径）。
         new AlertDialog.Builder(this)
                 .setTitle("间隔提示音音量大小")
-                .setSingleChoiceItems(labels, current, (d, which) -> {
+                .setItems(labels, (d, which) -> {
                     pendingSepVolume = values[which];
                     persistAll();
                     sepVolBtn.setText(sepVolumeLabel());
+                    com.fongmi.android.tv.utils.DebugLog.d("Chat", "间隔音音量落地 " + pendingSepVolume + "%");
                     com.fongmi.android.tv.utils.Notify.playVoiceSep(pendingSepVolume);
-                    d.dismiss();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -839,23 +841,23 @@ public class ChatSettingActivity extends AppCompatActivity {
                 .show();
     }
 
-    /** 语音消息播放增益单选：50%~200%，默认 120%，选中即落盘并即时生效；本机独有、不参与同步 */
+    /** 语音消息播放增益单选：50%~500%，默认 120%，选中即落盘并即时生效；本机独有、不参与同步 */
     private void chooseVoiceGain() {
-        final int[] values = {50, 75, 100, 120, 150, 200};
+        // 马先生 12-16：上限从 200% 提到 500%，投影/主线 TV 上语音偏小能拉得上来
+        final int[] values = {50, 75, 100, 120, 150, 200, 250, 300, 400, 500};
         String[] labels = new String[values.length];
         for (int i = 0; i < values.length; i++) {
             labels[i] = values[i] + "%" + (values[i] == 100 ? "（原始音量）" : "")
                     + (values[i] == 120 ? "（默认）" : "");
         }
-        int current = 3;
-        for (int i = 0; i < values.length; i++) if (values[i] == pendingVoiceGain) current = i;
+        // 12-16：同间隔音，TV 遥控器改 setItems 点选即落盘，并打一条落地日志便于验证
         new AlertDialog.Builder(this)
                 .setTitle("语音消息音量增益")
-                .setSingleChoiceItems(labels, current, (d, which) -> {
+                .setItems(labels, (d, which) -> {
                     pendingVoiceGain = values[which];
                     persistAll();
                     voiceGainBtn.setText(voiceGainLabel());
-                    d.dismiss();
+                    com.fongmi.android.tv.utils.DebugLog.d("Chat", "语音增益落地 " + pendingVoiceGain + "%");
                 })
                 .setNegativeButton("取消", null)
                 .show();

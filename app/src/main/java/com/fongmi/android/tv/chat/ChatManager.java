@@ -273,6 +273,12 @@ public class ChatManager {
     }
 
     /** 本地占位已插入、发送帧却投递失败：把这条谁都收不到的幽灵消息从库和列表里撤掉 */
+    /** 12-16：服务端拒绝（如昵称命中黑名单）时，按帧里的 id 撤回已插入的本地占位气泡 */
+    public static void rollbackSend(String id) {
+        if (TextUtils.isEmpty(id)) return;
+        rollbackLocal(id);
+    }
+
     private static void rollbackLocal(String id) {
         try {
             ChatDatabase.get().dao().delete(id);

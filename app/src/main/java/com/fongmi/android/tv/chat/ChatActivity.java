@@ -138,8 +138,6 @@ public class ChatActivity extends AppCompatActivity {
     private final ChatRecorder recorder = new ChatRecorder();
     private boolean cancelRecord;
     private float downY;
-    /** TV 输入框「连按两次 OK 键自动发送」：上一次 OK 键的时间戳（0=没有待配对的第一次） */
-    private long lastOkAt;
 
     // 微信式录音浮层（仅手机端）：按住说话时居中显示，随音量跳动、计时、上滑变红取消
     private View recordOverlay;
@@ -459,6 +457,18 @@ public class ChatActivity extends AppCompatActivity {
         list.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         root.addView(list);
 
+        // 12-17：客户端版本低于服务端最低需求时，交流页内也留一条常驻提示
+        // （启动时的强制更新弹窗可能已被用户关掉，进页面仍要知道为什么收发不了）
+        if (ChatClient.get().isChatClientTooOld()) {
+            TextView tip = new TextView(this);
+            tip.setText(com.fongmi.android.tv.R.string.chat_min_version_msg);
+            tip.setTextColor(0xFFFF4444);
+            tip.setTextSize(13);
+            tip.setPadding(dp(12), dp(6), dp(12), dp(6));
+            root.addView(tip);
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "交流页显示最低版本提示：本机版本过低");
+        }
+
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
@@ -481,9 +491,13 @@ public class ChatActivity extends AppCompatActivity {
 
         input = new EditText(this);
         input.setId(View.generateViewId());
-        input.setHint("输入消息");
+        // 12-16 马先生：空文本框加提示「按 菜单 键发送」（去掉两次 OK 后 TV 端的发送引导）。
+        // hint 只在输入框为空时显示，有文字自动消失；手机端没有菜单键，保持原文案。
+        input.setHint(tv ? "输入消息（按 菜单 键发送）" : "输入消息");
         input.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if (tv) setupOkTwiceSend(input);
+        // 12-16 马先生：去掉「连按两次 OK 发送」。TV 端不再消费确定键，让它回归系统默认
+        // （弹出输入法 / 正常输入），输入框就能拉起系统键盘了。发送仍有底栏「发送」按钮与
+        // 「菜单键」两条路（见 dispatchKeyEvent），不丢功能。
         bottom.addView(input);
 
         if (!tv) {
@@ -597,30 +611,9 @@ public class ChatActivity extends AppCompatActivity {
         switchBtn.setContentDescription(voiceMode ? "切换到键盘" : "切换到语音");
     }
 
-    /**
-     * TV 输入框快捷判断：连续按两次「OK」键就自动发送（马先生 2026-12-15）。
-     * 遥控器 OK 键在盒子上有 KEYCODE_DPAD_CENTER / KEYCODE_ENTER / KEYCODE_NUMPAD_ENTER 几种，
-     * 都按同一个算。第一次按下记时间戳并提示一句，800ms 内第二次按下就走 send()；
-     * 超时作废，避免隔很久的一次点击被当成配对。按键在这里直接消费掉，
-     * 不让系统同时弹输入法 / 往输入框插换行。手机端完全不挂这个监听。
-     */
-    private void setupOkTwiceSend(EditText edit) {
-        edit.setOnKeyListener((v, keyCode, event) -> {
-            if (event.getAction() != android.view.KeyEvent.ACTION_DOWN) return false;
-            if (keyCode != android.view.KeyEvent.KEYCODE_DPAD_CENTER
-                    && keyCode != android.view.KeyEvent.KEYCODE_ENTER
-                    && keyCode != android.view.KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
-            long now = android.os.SystemClock.elapsedRealtime();
-            if (lastOkAt != 0 && now - lastOkAt < 800) {
-                lastOkAt = 0;
-                send();
-            } else {
-                lastOkAt = now;
-                Toast.makeText(this, "再按一次 OK 发送", Toast.LENGTH_SHORT).show();
-            }
-            return true;
-        });
-    }
+    // 12-16 马先生：去掉「连按两次 OK 发送」（原实现会消费 DPAD_CENTER/ENTER，
+    // 导致 TV 端输入框拉不起系统键盘）。确定键现在回归系统默认；发送走底栏「发送」按钮
+    // 或菜单键（dispatchKeyEvent），功能不丢。
 
     /**
      * TV 遥控器：焦点高亮 + 明确的上下左右焦点链，进入页面默认聚焦消息列表。
@@ -1420,6 +1413,14 @@ public class ChatActivity extends AppCompatActivity {
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onChat(ChatEvent e) {
+        // 12-16：服务端昵称黑名单命中会回 t=error / code=NICK_FORBIDDEN，
+        // 之前 ChatActivity 没订阅 ERROR，用户看不到「发送无效」的提示，这里补上。
+        if (e.getType() == ChatEvent.Type.ERROR) {
+            String s = e.getMsg();
+            if (TextUtils.isEmpty(s)) s = e.getCode();
+            if (!TextUtils.isEmpty(s)) Toast.makeText(this, s, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (e.getType() == ChatEvent.Type.HISTORY) {
             // 只认当前频道：重连补拉会给所有已加入频道各发一次 pull，别的频道历史混进来
             // 会把当前列表整表替换成「旧的一页」，正是内容回滚的最大来源。
