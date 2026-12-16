@@ -22,6 +22,12 @@ public class RefreshEvent {
         EventBus.getDefault().post(new RefreshEvent(Type.HISTORY));
     }
 
+    /** 整批替换（云端覆盖本机 / 换同步标识）：首页最近观看连行带牌整个重建，
+     *  与 HISTORY 的差量刷新区分开（马先生 2026-10-20 换同步标识后首页不刷新就是漏了这个）。 */
+    public static void historyRenew() {
+        EventBus.getDefault().post(new RefreshEvent(Type.HISTORY_RENEW));
+    }
+
     public static void keep() {
         EventBus.getDefault().post(new RefreshEvent(Type.KEEP));
     }
@@ -90,6 +96,6 @@ public class RefreshEvent {
     }
 
     public enum Type {
-        HOME, CATEGORY, HISTORY, KEEP, STAR, SIZE, THEME, LIVE, DETAIL, PLAYER, SUBTITLE, DANMAKU, VOD
+        HOME, CATEGORY, HISTORY, HISTORY_RENEW, KEEP, STAR, SIZE, THEME, LIVE, DETAIL, PLAYER, SUBTITLE, DANMAKU, VOD
     }
 }

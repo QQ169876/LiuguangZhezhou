@@ -60,17 +60,24 @@ public class SyncStatus implements Application.ActivityLifecycleCallbacks {
     }
 
     /**
-     * 同步开始：labelRes 是来源名（WebDAV / 影视站），浮层写「影视站同步中…」这种。
-     * 用格式化字符串拼，中文不空格、英文带空格，各语言自己说了算。
+     * 同步开始（马先生 2026-12-16：同步中不再提示）：不再显示「…同步中」，
+     * 只把可能残留的旧状态格收掉，保证下一趟从干净状态开始。
+     * labelRes 是来源名（WebDAV / 影视站）。
      */
     public static void begin(@StringRes int labelRes) {
-        String msg = String.format(ResUtil.getString(R.string.sync_status_running), ResUtil.getString(labelRes));
-        App.post(() -> INSTANCE.update(labelRes, msg, true));
+        App.post(() -> INSTANCE.expire(labelRes));
     }
 
-    /** 同步结束：成功亮「…同步完成」，失败亮「…同步失败」 */
+    /**
+     * 同步结束（马先生 2026-12-16：只有同步失败才提示）：
+     * 成功 → 不提示、清掉这一格；失败 → 亮「…同步失败」，HOLD 后自动收。
+     */
     public static void finish(@StringRes int labelRes, boolean success) {
-        String msg = String.format(ResUtil.getString(success ? R.string.sync_status_done : R.string.sync_status_fail), ResUtil.getString(labelRes));
+        if (success) {
+            App.post(() -> INSTANCE.expire(labelRes));
+            return;
+        }
+        String msg = String.format(ResUtil.getString(R.string.sync_status_fail), ResUtil.getString(labelRes));
         App.post(() -> INSTANCE.update(labelRes, msg, false));
     }
 

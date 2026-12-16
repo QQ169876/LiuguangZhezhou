@@ -366,8 +366,14 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
                 setTitle();
                 break;
             case HISTORY:
-                // 同步/推送刚把库换过（换同步标识时整批都不一样了）：
-                // 连行带牌整个重建，别指望 diff 挑差异 —— 2026-10-20 马先生改同步标识后首页不刷新就是这么漏的
+                // 12-16 动态刷新：同步后只把变动的条目差量刷出来，
+                // mHistoryAdapter.setItems(items, BaseDiffCallback) 自己算 diff，
+                // 不再连行带牌整个重建（那是刷新生硬、丢滚动位置/焦点的主因）。
+                getHistory(false);
+                break;
+            case HISTORY_RENEW:
+                // 整批替换（云端覆盖本机 / 换同步标识）：连行带牌整个重建，
+                // 别指望 diff 挑差异 —— 2026-10-20 马先生改同步标识后首页不刷新就是这么漏的
                 getHistory(true);
                 break;
             case SIZE:

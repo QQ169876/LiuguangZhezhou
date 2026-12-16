@@ -15,7 +15,6 @@ import com.fongmi.android.tv.bean.History;
 import com.fongmi.android.tv.bean.Keep;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.db.AppDatabase;
-import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.utils.AliveBeat;
 import com.fongmi.android.tv.utils.DebugLog;
 import com.fongmi.android.tv.utils.Notify;
@@ -1510,15 +1509,9 @@ public class MoonSync {
     }
 
     private static void refresh() {
-        App.post(() -> {
-            DebugLog.d("Sync", "刷新事件 执行 history");
-            RefreshEvent.history();
-            DebugLog.d("Sync", "刷新事件 执行 keep");
-            RefreshEvent.keep();
-            // 马先生 2026-11-12：影视站同步完只刷新播放记录，首页/分类页/节目单/搜索结果一律不重读。
-            // 撤销 2026-11-09 加的 home()/category()：那会把正在浏览的用户整页重建。
-            RefreshEvent.star(); // 演员关注显示在收藏页，跟着重查
-            DebugLog.d("Sync", "刷新事件 执行完毕");
-        });
+        // 12-16 动态刷新：与 WebDAV 同步共用 RefreshDiff，只把真变了的域刷出去，
+        // 别无条件三连发让页面各跑一遍（11-12 定的「不发 home()/category()」继续保留）。
+        com.fongmi.android.tv.webdav.RefreshDiff.notifyIfChanged();
+        App.post(() -> DebugLog.d("Sync", "动态刷新：影视站同步收工"));
     }
 }

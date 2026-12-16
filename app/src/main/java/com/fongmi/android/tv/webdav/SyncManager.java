@@ -70,13 +70,15 @@ public class SyncManager {
     private static final long ANSWER_TIMEOUT = 60;
 
     /**
-     * 周期巡检：每 30 秒问一次云端同步文件的版本，没变就整轮跳过，变了才真跑一趟同步。
-     * 以前 WebDAV 这条路只在「开机 15 秒」「本机记录/收藏变化后 20 秒」「播放期 30 秒且 dirty」
-     * 才会动，跑完绝不续期；两台设备都开着、谁都不动，就永远拉不到对方的改动（影视站那路
-     * 反而在 silent() 里会自己接下一轮，所以日志里只见影视站跑、不见 WebDAV 跑）。
-     * 前台 30 秒，退到后台/锁屏降到 2 分钟，别在后台空耗电。
+     * 周期巡检：定时器固定每 POLL_TICK 秒跑一次 pollTick，由它按"上次探测 + 当前档位间隔"
+     * 决定是否真发 PROPFIND，不用重建定时器、档位切换自然生效（马先生 12-16 觉得延时高）。
+     * 档位：前台且能看见同步结果的页面 10 秒、其它前台 20 秒、后台/锁屏 2 分钟（后台不提频）。
+     * PROPFIND 只问版本、不下载正文，前台 10 秒一发的开销可忽略；真正全量同步仍由
+     * busy/quietUntil/polling 闸门防重入，不会跟着变频繁。
      */
-    private static final int POLL_PERIOD = 30;
+    private static final int POLL_TICK = 10;
+    private static final long POLL_FAST_GAP = 9 * 1000L; // 比 POLL_TICK 短 1 秒留调度抖动余量，别退化成 20 秒
+    private static final long POLL_NORMAL_GAP = 20 * 1000L;
     private static final long POLL_BACKGROUND_GAP = 120 * 1000L;
     /** 服务器不给版本属性时的兜底：最多 5 分钟才空跑一次完整同步 */
     private static final long POLL_FALLBACK_GAP = 5 * 60 * 1000L;
@@ -205,8 +207,8 @@ public class SyncManager {
     private static synchronized void startPoll() {
         if (!LowSpec.sync()) return;
         if (pollTask != null && !pollTask.isDone()) return;
-        pollTask = Task.scheduler().scheduleAtFixedRate(SyncManager::pollTick, POLL_PERIOD, POLL_PERIOD, TimeUnit.SECONDS);
-        DebugLog.d("Sync", "WebDAV 周期巡检已启动：每 " + POLL_PERIOD + " 秒探一次云端版本");
+        pollTask = Task.scheduler().scheduleAtFixedRate(SyncManager::pollTick, POLL_TICK, POLL_TICK, TimeUnit.SECONDS);
+        DebugLog.d("Sync", "WebDAV 周期巡检已启动：每 " + POLL_TICK + " 秒一轮（前台 10/20 秒、后台 2 分钟分级）");
     }
 
     private static synchronized void stopPoll() {
@@ -226,14 +228,48 @@ public class SyncManager {
             if (SystemClock.elapsedRealtime() < quietUntil.get()) return;
             if (busy.get() || polling.get()) return;
             long now = System.currentTimeMillis();
-            // 退到后台/锁屏降到 2 分钟一次；前台保持 30 秒
-            if (App.activity() == null && now - lastProbe.get() < POLL_BACKGROUND_GAP) return;
+            // 分级间隔：后台/锁屏 2 分钟（不提频）；前台能看见同步结果的页面 10 秒、其它 20 秒
+            long gap = pollGap();
+            if (now - lastProbe.get() < gap) return;
             lastProbe.set(now);
             if (!polling.compareAndSet(false, true)) return;
             Task.execute(SyncManager::pollRemote);
         } catch (Throwable ignored) {
             // scheduleAtFixedRate 里抛一次异常，后面所有轮次都会被静默取消，必须兜住
         }
+    }
+
+    /**
+     * ③ 进入能看见同步结果的页面时补探一次（马先生 12-16）：切到历史/收藏/首页那刻
+     * 最容易察觉数据陈旧，不等 10 秒巡检，立刻问一次云端版本。
+     * 只发 PROPFIND、真变了才 silent()；2 秒节流避免弹窗/来回切页面反复探。
+     */
+    public static void onPageEnter(android.app.Activity act) {
+        if (act == null || !LowSpec.sync() || !playable()) return;
+        if (SystemClock.elapsedRealtime() < quietUntil.get()) return;
+        if (!isSyncVisiblePage(act)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastProbe.get() < 2000L) return;
+        lastProbe.set(now);
+        if (!polling.compareAndSet(false, true)) return;
+        Task.execute(SyncManager::pollRemote);
+    }
+
+    /** 当前档位的探测间隔（毫秒）：后台不提频，前台按"能不能看见同步结果"分两档 */
+    private static long pollGap() {
+        android.app.Activity act = App.activity();
+        if (act == null) return POLL_BACKGROUND_GAP;
+        return isSyncVisiblePage(act) ? POLL_FAST_GAP : POLL_NORMAL_GAP;
+    }
+
+    /**
+     * 能看见同步结果的页面：两端首页、收藏、历史、点播分类页。
+     * 按类名简单名白名单判断，不用改各页面代码、也不受 flavor 包名差异影响。
+     */
+    private static boolean isSyncVisiblePage(android.app.Activity act) {
+        String name = act.getClass().getSimpleName();
+        return "HomeActivity".equals(name) || "KeepActivity".equals(name)
+                || "HistoryActivity".equals(name) || "VodActivity".equals(name);
     }
 
     private static void pollRemote() {
@@ -738,8 +774,10 @@ public class SyncManager {
         remoteData.setTime(System.currentTimeMillis());
         // 老格式迁移失败就不写回云端主文件：保住旧版客户端还能读的那份带 spider 的数据
         if (!(legacySpider && adopt == SpiderSync.ADOPT_RETRY)) save(url, remoteData);
-        notifyDataChanged();
+        // 先静默重载配置，再发事件：事件里首页整行重绑要用新配置的站点名
         reload();
+        // 整库清空再填入属整批替换：三域全发 + 首页整行重建，不做差量判定（10-20 口径）
+        RefreshDiff.notifyBatchReplace();
         DebugLog.d("Sync", "云端覆盖本机：整库清空再填入，设置 " + remoteData.getPrefers().size() + " 项、记录 " + remoteData.getData().getHistory().size() + " 条、收藏 " + remoteData.getData().getKeep().size() + " 条");
         return getSummary(remoteData);
     }
@@ -1481,30 +1519,33 @@ public class SyncManager {
     }
 
     /**
-     * full=false（WebDAV / 影视站同步）：只发 history / keep / star。
-     * 马先生 2026-11-12：同步完连 home()/category() 一起发，用户正在浏览节目单或
-     * 搜索结果时会被整页重建，当前 tab / 滚动位置全丢；撤销 11-09「开着的页面一律原地重读」。
+     * full=false（WebDAV / 影视站同步）：走 RefreshDiff 动态刷新，只对真变了的域发
+     * history / keep / star（12-16 马先生：同步完刷新太生硬，要无感、变动的刷出来）。
+     * 11-12 定下的「不发 home()/category()、不整页重建」继续保留。
      *
-     * full=true（局域网推送）：照旧发 home()/category() 完整刷新。
-     * 马先生 2026-11-12 补充：推送不是那两项同步，该怎么刷就怎么刷，用户体验优先，
-     * 推完点播源/登录态要立刻在首页看到，不要让用户进出一次页面才生效。
+     * full=true（局域网推送）：照旧发 history/keep/star + home()/category() 完整刷新。
+     * 11-12 当场纠正：推送不是那两项同步，该怎么刷就怎么刷，推完点播源/登录态要立刻在首页看到。
      */
     private static void notifyDataChanged(boolean full) {
         if (!LowSpec.sync()) return;
         App.post(() -> {
-            RefreshEvent.history();
-            RefreshEvent.keep();
-            RefreshEvent.star(); // 演员关注也显示在收藏页，整份替换后跟着重查
             if (full) {
+                // 局域网推送：照旧完整刷新（11-12 定，不受动态刷新约束）
+                RefreshEvent.history();
+                RefreshEvent.keep();
+                RefreshEvent.star();
                 RefreshEvent.home();     // 首页重新拉分类 + 重设标题
                 RefreshEvent.category(); // 分类页原地重读
+            } else {
+                // WebDAV / 影视站同步：只把真变了的域刷出去，别无谓惊动页面（12-16 动态刷新）
+                RefreshDiff.notifyIfChanged();
             }
             // 交流设置（服务器地址/频道）经「设置分享码 / 局域网推送 / 本地备份恢复」落地后，
             // 让聊天连接对齐新设置：幂等，仅当地址或频道真的变了才重连。
             // 网盘双向同步与主动推送是两套；这里在两处收尾都调一次，checkSettings 内部幂等。
             com.fongmi.android.tv.chat.ChatClient.get().checkSettings();
-            // 同步路径不发 home()/category()/size()：首页分类、节目单、搜索结果都不重拉
-            // history() 已让首页重建最近观看，home() 已重拉分类，不必再发 size() 重复请求
+            // 同步路径不发 home()/category()/size()：首页分类、节目单、搜索结果都不重拉。
+            // 变化的那几条由各 Adapter 的 AsyncListDiffer / BaseDiffCallback 差量分发，页面状态原地保留。
         });
     }
 

@@ -165,6 +165,8 @@ public class App extends Application implements Application.ActivityLifecycleCal
             com.fongmi.android.tv.chat.ChatOverlay.get().attach(activity);
             com.fongmi.android.tv.chat.ChatClient.get().ensureConnected();
         }
+        // ③ 进首页/收藏/历史/分类页时立刻补探一次云端版本，别等巡检周期（12-16 同步提效）
+        com.fongmi.android.tv.webdav.SyncManager.onPageEnter(activity);
         DebugLog.d("Lifecycle", name(activity) + " onResume");
     }
 

@@ -489,6 +489,14 @@ public class History implements Diffable<History> {
 
     @Override
     public boolean isSameContent(History other) {
-        return getVodName().equals(other.getVodName()) && getVodPic().equals(other.getVodPic()) && getCreateTime() == other.getCreateTime();
+        // 12-16 动态刷新：进度 / 集数 / 片尾等同步会写入的字段都要参与内容判据，
+        // 否则「同 key 仅进度变了」时 BaseDiffAdapter / BaseDiffCallback 不会重绑，集数文字刷不出来。
+        return getVodName().equals(other.getVodName()) && getVodPic().equals(other.getVodPic())
+                && getCreateTime() == other.getCreateTime() && getPosition() == other.getPosition()
+                && getDuration() == other.getDuration() && getOpening() == other.getOpening()
+                && getEnding() == other.getEnding()
+                && java.util.Objects.equals(getVodFlag(), other.getVodFlag())
+                && java.util.Objects.equals(getVodRemarks(), other.getVodRemarks())
+                && java.util.Objects.equals(getEpisodeUrl(), other.getEpisodeUrl());
     }
 }
