@@ -90,8 +90,79 @@ public class ChatCrypto {
         return channelRuleError(name) == null;
     }
 
+    /**
+     * 12-17 可逆房间号开关：服务端 config 帧带 roomV2=true 时置 true。
+     * 老服务端（只认 32 位 md5 哈希）不带该标志 → 保持旧算法，客户端无需升级也能连。
+     */
+    private static volatile boolean useRoomV2 = false;
+
+    public static void setRoomV2(boolean on) {
+        useRoomV2 = on;
+    }
+
+    public static boolean isRoomV2() {
+        return useRoomV2;
+    }
+
+    /** 房间号入口：双写过渡期按服务端能力切换，16 处调用点都不用改 */
     public static String room(String channel) {
-        return md5(ChatConfig.pepper() + "|" + channel);
+        return useRoomV2 ? roomV2(channel) : md5(ChatConfig.pepper() + "|" + channel);
+    }
+
+    /** 可逆 room：r_ + base64url(频道名 UTF8 XOR 确定性 keystream)，与服务端 roomcodec.go 同款 */
+    public static String roomV2(String channel) {
+        if (channel == null) return "";
+        byte[] plain = channel.trim().getBytes(StandardCharsets.UTF_8);
+        if (plain.length == 0) return "";
+        byte[] ks = roomKeystream(plain.length);
+        byte[] cipher = new byte[plain.length];
+        for (int i = 0; i < plain.length; i++) cipher[i] = (byte) (plain[i] ^ ks[i]);
+        return "r_" + Base64.encodeToString(cipher, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+    }
+
+    /** 可逆 room 解出频道名；不是 r_ 前缀 / 解出的不是合法频道名返回 "" */
+    public static String channelFromRoomV2(String room) {
+        if (room == null || !room.startsWith("r_")) return "";
+        byte[] cipher;
+        try {
+            cipher = Base64.decode(room.substring(2), Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+        } catch (Throwable ignored) {
+            return "";
+        }
+        if (cipher.length == 0) return "";
+        byte[] ks = roomKeystream(cipher.length);
+        byte[] plain = new byte[cipher.length];
+        for (int i = 0; i < cipher.length; i++) plain[i] = (byte) (cipher[i] ^ ks[i]);
+        String ch = new String(plain, StandardCharsets.UTF_8);
+        return validChannel(ch) ? ch : "";
+    }
+
+    /** 确定性 keystream：HMAC-SHA256(key, counter=1,2,...)，key = PBKDF2(pepper, "liuguang-room") */
+    private static byte[] roomKeystream(int n) {
+        byte[] key;
+        try {
+            key = pbkdf2HmacSha256(ChatConfig.pepper().getBytes(StandardCharsets.UTF_8),
+                    "liuguang-room".getBytes(StandardCharsets.UTF_8), 5000, 32);
+        } catch (Throwable ignored) {
+            return new byte[n];
+        }
+        int blocks = (n + 31) / 32;
+        byte[] out = new byte[blocks * 32];
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            for (int c = 1; c <= blocks; c++) {
+                byte[] buf = new byte[4];
+                buf[0] = (byte) (c >>> 24); buf[1] = (byte) (c >>> 16);
+                buf[2] = (byte) (c >>> 8);  buf[3] = (byte) c;
+                System.arraycopy(mac.doFinal(buf), 0, out, (c - 1) * 32, 32);
+            }
+        } catch (Throwable ignored) {
+            return new byte[n];
+        }
+        byte[] res = new byte[n];
+        System.arraycopy(out, 0, res, 0, n);
+        return res;
     }
 
     private static String md5(String s) {

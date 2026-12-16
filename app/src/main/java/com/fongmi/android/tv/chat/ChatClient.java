@@ -588,6 +588,10 @@ public class ChatClient {
                 maxBytes = o.optLong("maxBytes", maxBytes);
                 // 12-17 马先生：客户端启动时检测服务端最低版本需求，不满足就弹强制更新并提示。
                 // 口径澄清：不是"匹配的服务端不对"，而是**客户端版本有最低需求**才能匹配交流服务端。
+                // 12-17：服务端声明支持可逆 room 编码时切到新格式；老服务端不带该标志则继续用 md5
+                boolean v2 = o.optBoolean("roomV2", false);
+                ChatCrypto.setRoomV2(v2);
+                DebugLog.d("Chat", "房间号格式：roomV2=" + v2);
                 int min = o.optInt("minClientCode", 0);
                 sMinClientCode = min;
                 DebugLog.d("Chat", "服务端最低客户端版本=" + min + " 本机="
@@ -835,8 +839,16 @@ public class ChatClient {
     }
 
     private String channelOfRoom(String room) {
+        // 12-17：可逆 room 直接解出频道名（服务端双写期仍可能回旧 md5 哈希）
+        String v2 = ChatCrypto.channelFromRoomV2(room);
+        if (v2 != null && !v2.isEmpty()) {
+            DebugLog.d("Chat", "房间号可逆解出频道名 roomV2=true");
+            return v2;
+        }
         for (String ch : joinedChannels()) {
             if (ChatCrypto.room(ch).equals(room)) return ch;
+            // 双写期服务端可能回旧哈希，用 md5 别名再比对一次
+            if (ChatCrypto.roomV2(ch).equals(room)) return ch;
         }
         return null;
     }
