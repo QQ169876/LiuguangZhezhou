@@ -2,9 +2,6 @@ package com.fongmi.android.tv.share;
 
 import com.fongmi.android.tv.setting.LowSpec;
 import android.app.Activity;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -47,9 +44,11 @@ import java.util.List;
 /**
  * 设置分享码主页面：APP 主设置 →「分享」。手机 / TV 两端共用一套纯代码 UI。
  *
- * 「分享本机设置」按局域网同步那套勾选项挑内容，生成混淆加密码，可复制、扫码、发到交流频道，
- * 也可以让对方用浏览器辅助录入页粘贴；「导入设置」支持扫码、浏览器录入、手动粘贴三种入口，
- * 统一走 ShareImport 的风险确认 → 合并/覆盖 → 去重落地。
+ * 「分享本机设置」按局域网同步那套勾选项挑内容，然后**直接列出已加入的交流频道，选一个就发**
+ * （马先生 2026-12-17：生成码再复制是多此一举，照视频详情页的分享模式来）。
+ * 分享码只在后台生成、加密后直接投进交流通道，不再上屏、不进剪贴板——超长文本塞进
+ * TextView / ClipData 会把主线程卡死（22:20 那次线上卡死即此因）。
+ * 「导入设置」支持扫码、浏览器录入、手动粘贴三种入口，统一走 ShareImport 的风险确认 → 合并/覆盖 → 去重落地。
  */
 public class ShareActivity extends AppCompatActivity {
 
@@ -61,7 +60,6 @@ public class ShareActivity extends AppCompatActivity {
     private LinearLayout root;
     private ImageView qrImage;
     private TextView qrTip;
-    private String lastCode = "";
 
     private final ActivityResultLauncher<Intent> launcher = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
         if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) return;
@@ -119,14 +117,14 @@ public class ShareActivity extends AppCompatActivity {
         });
 
         addTitle("设置分享码", tv);
-        addTip("参照局域网同步的勾选项挑内容，生成一串加密分享码。对方扫码、粘贴到浏览器辅助录入页，或在交流频道里点开卡片即可导入；发到交流时会先让你选发到哪个已加入频道。码太长超过交流通道上限时仍可复制或用浏览器录入页，只是不能用交流频道发。昵称、设备 ID、同步账号等本机身份不会出现在分享码里；WebDAV 参数不含「同步标识」，影视站参数不含账号密码，这两项导入后仍保留本机自己的。", tv);
+        addTip("参照局域网同步的勾选项挑内容，然后选一个已加入的交流频道直接发过去，对方在频道里点开卡片即可导入。昵称、设备 ID、同步账号等本机身份不会出现在分享内容里；WebDAV 参数不含「同步标识」，影视站参数不含账号密码，这两项导入后仍保留本机自己的。", tv);
 
         addButton("分享本机设置", v -> chooseItems());
         addButton("导入设置", v -> chooseImport());
         addButton("浏览器辅助录入（显示二维码）", v -> showLanQr());
 
         qrTip = new TextView(this);
-        qrTip.setText("提示：分享码较长时用「复制」或浏览器录入页粘贴，二维码只适合短码。");
+        qrTip.setText("提示：下面的二维码只用于「浏览器辅助录入」，手机扫码后在网页里粘贴分享码即可导入本机。");
         qrTip.setTextColor(0xFFAAAAAA);
         qrTip.setTextSize(tv ? 15 : 13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-2, -2);
@@ -165,121 +163,25 @@ public class ShareActivity extends AppCompatActivity {
                     }
                 })
                 .setNegativeButton("取消", null)
-                .setPositiveButton("生成分享码", (d, w) -> {
+                .setPositiveButton("下一步", (d, w) -> {
                     List<String> picked = new ArrayList<>();
                     for (int i = 1; i < items.length; i++) if (checked[i]) picked.add(keys.get(i - 1));
                     if (picked.isEmpty()) {
                         Notify.show("请至少勾选一项");
                         return;
                     }
-                    generate(picked);
+                    chooseChatChannel(picked);
                 }).create();
         dialog.show();
     }
 
-    private void generate(List<String> keys) {
-        Task.execute(() -> {
-            ShareCode.EncodeResult r = ShareCode.encodeDetailed(keys);
-            App.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (!r.ok || r.code.isEmpty()) {
-                    Notify.show("TOO_LARGE".equals(r.code) ? "内容超过本地分享上限，请分开生成" : "生成分享码失败，请重试");
-                    return;
-                }
-                lastCode = r.code;
-                showResult(r, keys.size());
-            });
-        });
-    }
-
-    private void showResult(ShareCode.EncodeResult r, int count) {
-        String code = r.code;
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        box.setPadding(pad, pad, pad, pad);
-
-        TextView info = new TextView(this);
-        info.setText("已打包 " + count + " 项，分享码长度 " + code.length() + " 字符。内容已加密，只有本 APP 能解开。");
-        info.setTextColor(Color.WHITE);
-        info.setTextSize(14);
-        box.addView(info);
-
-        if (r.chatTooLarge) {
-            TextView big = new TextView(this);
-            big.setText(overLimitTip(r));
-            big.setTextColor(0xFFFFCC80);
-            big.setTextSize(13);
-            big.setPadding(0, dp(10), 0, 0);
-            box.addView(big);
-        }
-
-        Bitmap bitmap = code.length() <= 1800 ? QrHelper.encode(code, 640) : null;
-        if (bitmap != null) {
-            ImageView qr = new ImageView(this);
-            qr.setImageBitmap(bitmap);
-            qr.setAdjustViewBounds(true);
-            int size = dp(220);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
-            lp.gravity = Gravity.CENTER_HORIZONTAL;
-            lp.topMargin = dp(12);
-            box.addView(qr, lp);
-        } else {
-            TextView tip = new TextView(this);
-            tip.setText("分享码较长，二维码装不下。请点「复制」，或让对方用浏览器辅助录入页粘贴。");
-            tip.setTextColor(0xFFFFCC80);
-            tip.setTextSize(13);
-            tip.setPadding(0, dp(12), 0, 0);
-            box.addView(tip);
-        }
-
-        TextView text = new TextView(this);
-        text.setText(code);
-        text.setTextColor(0xFFBBBBBB);
-        text.setTextSize(11);
-        text.setTextIsSelectable(true);
-        text.setPadding(0, dp(12), 0, 0);
-        ScrollView sv = new ScrollView(this);
-        sv.addView(box);
-        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
-                .setTitle("分享码已生成")
-                .setView(sv)
-                .setNegativeButton("关闭", null)
-                .setPositiveButton("复制分享码", (d, w) -> copy(code));
-        if (!r.chatTooLarge) builder.setNeutralButton("发到交流…", (d, w) -> chooseChatChannel(code));
-        builder.show();
-    }
-
-    /** 超长时给具体是哪几项占空间，不再笼统一句「勾选太多」 */
-    private String overLimitTip(ShareCode.EncodeResult r) {
-        StringBuilder sb = new StringBuilder("这串码超过交流通道上限（约 96KB），仍可复制或让对方用浏览器辅助录入页粘贴；发到交流不可用。\n占空间最多的几项：");
-        int n = 0;
-        for (String s : r.sizes) {
-            if (n >= 3) break;
-            int at = s.indexOf('\t');
-            if (at < 0) continue;
-            String key = s.substring(0, at);
-            long cost;
-            try {
-                cost = Long.parseLong(s.substring(at + 1));
-            } catch (NumberFormatException e) {
-                continue;
-            }
-            if (cost <= 0) continue;
-            sb.append("\n· ").append(getString(ShareCode.label(key))).append(" 约 ").append(cost / 1024).append(" KB");
-            n++;
-        }
-        if (n == 0) sb.append("\n（无法细算，可试着分开生成）");
-        sb.append("\n想发到交流，就分两次生成、每次少勾几项。");
-        return sb.toString();
-    }
-
     /**
-     * 「发到交流」先选频道（马先生 12-17：原来直接发到当前频道，没得选）。
+     * 勾完内容直接列已加入频道，选一个就发（马先生 2026-12-17，照视频详情页分享模式）。
      * 口径照 ChatManager.showShareChannelDialog：当前频道 + 已加入列表去重，
      * 用 setItems 让 TV 遥控器方向键移焦点、确定键即选中即发送。
+     * 分享码在后台线程生成后直接投交流通道，绝不上屏、不进剪贴板。
      */
-    private void chooseChatChannel(String code) {
+    private void chooseChatChannel(List<String> keys) {
         if (!com.fongmi.android.tv.setting.LowSpec.chat()) {
             Notify.show("当前设备未启用交流模块");
             return;
@@ -297,30 +199,70 @@ public class ShareActivity extends AppCompatActivity {
         try {
             new MaterialAlertDialogBuilder(this)
                     .setTitle("选择分享到的频道")
-                    .setItems(items, (d, which) -> sendToChat(chs.get(which), code))
+                    .setItems(items, (d, which) -> generateAndSend(keys, chs.get(which)))
                     .setNegativeButton("取消", null)
                     .show();
         } catch (Exception ignored) {
         }
     }
 
-    private void copy(String code) {
-        try {
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("share", code));
-            Toast.makeText(this, "已复制分享码", Toast.LENGTH_SHORT).show();
-        } catch (Exception ignored) {
-            Notify.show("复制失败，请长按文本手动复制");
-        }
+    /** 后台生成 → 直接发送；不在主线程碰大字符串、不塞 TextView / ClipData */
+    private void generateAndSend(List<String> keys, String channel) {
+        Task.execute(() -> {
+            ShareCode.EncodeResult r = ShareCode.encodeDetailed(keys);
+            App.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!r.ok || r.code.isEmpty()) {
+                    Notify.show("TOO_LARGE".equals(r.code) ? "内容过多，请分开少勾几项再分享" : "生成分享内容失败，请重试");
+                    return;
+                }
+                if (r.chatTooLarge) {
+                    Notify.show(overLimitTip(r));
+                    return;
+                }
+                // 发送本身也要在后台：sendSettingShare 内部会 decode 整包算摘要、还要再加密一遍组帧，
+                // 放主线程同样会卡死。只把「结果回话」切回主线程。
+                sendInBackground(channel, r.code);
+            });
+        });
     }
 
-    private void sendToChat(String channel, String code) {
-        // 断线时 sendSettingShare 不会插本地占位、也不会投递；旧版无条件弹「已发到当前交流频道」，
-        // 用户以为发出去了、对方却收不到。按本次发送结果给准确反馈（频道名是用户刚选的，明确回给他）。
-        ChatManager.SendResult r = ChatManager.get().sendSettingShare(channel, "设置分享码", code);
-        if (r.ok) Toast.makeText(this, "已发到频道：" + channel, Toast.LENGTH_SHORT).show();
-        else Toast.makeText(this, "OFFLINE".equals(r.code) ? "交流服务器未连接，未发送，请检查网络后重试"
-                : "发送失败，请检查交流服务器连接后重试", Toast.LENGTH_LONG).show();
+    private void sendInBackground(String channel, String code) {
+        Task.execute(() -> {
+            ChatManager.SendResult result = ChatManager.get().sendSettingShare(channel, "设置分享码", code);
+            final boolean ok = result != null && result.ok;
+            final String err = result == null ? "" : result.code;
+            App.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (ok) Toast.makeText(this, "已发到频道：" + channel, Toast.LENGTH_SHORT).show();
+                else Toast.makeText(this, "OFFLINE".equals(err) ? "交流服务器未连接，未发送，请检查网络后重试"
+                        : "发送失败，请检查交流服务器连接后重试", Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    /** 超长时给具体是哪几项占空间，不再笼统一句「勾选太多」 */
+    private String overLimitTip(ShareCode.EncodeResult r) {
+        StringBuilder sb = new StringBuilder("内容超过交流通道上限（约 96KB），未发送。占空间最多的几项：");
+        int n = 0;
+        for (String s : r.sizes) {
+            if (n >= 3) break;
+            int at = s.indexOf('\t');
+            if (at < 0) continue;
+            String key = s.substring(0, at);
+            long cost;
+            try {
+                cost = Long.parseLong(s.substring(at + 1));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (cost <= 0) continue;
+            sb.append("\n· ").append(getString(ShareCode.label(key))).append(" 约 ").append(cost / 1024).append(" KB");
+            n++;
+        }
+        if (n == 0) sb.append("\n（无法细算，可试着分开分享）");
+        sb.append("\n想发到交流，就分两次、每次少勾几项。");
+        return sb.toString();
     }
 
     /* ---------- 导入 ---------- */

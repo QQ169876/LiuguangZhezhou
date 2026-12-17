@@ -10,9 +10,7 @@ import com.fongmi.android.tv.chat.ChatConfig;
 import com.fongmi.android.tv.db.AppDatabase;
 import com.fongmi.android.tv.moontv.MoonSetting;
 import com.fongmi.android.tv.setting.AiSetting;
-import com.fongmi.android.tv.utils.CookieStore;
 import com.fongmi.android.tv.utils.Push;
-import com.fongmi.android.tv.utils.SpiderVault;
 import com.fongmi.android.tv.webdav.WebDavData;
 import com.fongmi.android.tv.webdav.WebDavSetting;
 import com.github.catvod.utils.Prefers;
@@ -42,6 +40,8 @@ import javax.crypto.spec.SecretKeySpec;
  * 改一个字符就解不开，坏码不会被当成配置灌进本机。
  *
  * 可分享内容参照局域网推送的勾选清单（Push.keys），但对外分享比局域网更严：
+ * 2026-12-17 起「网盘登录态」整个不进分享码（只在局域网推送里用），见 keys() 说明。
+ * 导入端 ShareImport 仍认 cookies/spider 两个旧字段，保证历史码能导，不动它。
  * 本机独有键（WebDavData.localOnly：同步账号、代理、调试标记、交流昵称/设备 ID…）、
  * 源地址 Prefers、ai_ 系列、chat_ 系列一律不进通用设置，各自走专项字段且都排除身份信息。
  * 点播/直播源地址只有用户主动勾了「点播/直播」才带（与局域网推送口径一致）。
@@ -75,9 +75,17 @@ public class ShareCode {
         return text != null && text.trim().startsWith(PREFIX);
     }
 
-    /** 可分享项：与局域网同步勾选项一致（不含文件/安装包） */
+    /**
+     * 可分享项：与局域网推送勾选项一致，但**排除「网盘登录态」**（马先生 2026-12-17）。
+     * 登录态是散落在 files/TV、spUtils、404 prefs 里的一堆文件（单文件可到 256KB、本机 43 项），
+     * 走局域网推送是 HTTP POST 直传（上限 2MB），天然扛得住；而分享码要把整包压成一串字符
+     * 塞进一条交流消息（96KB 上限），硬塞进来只会撑爆、还会在主线程拖出卡顿。
+     * 结论：登录态只在「局域网推送」里用，不进设置分享码。
+     */
     public static List<String> keys() {
-        return new ArrayList<>(Push.keys(false));
+        List<String> keys = new ArrayList<>(Push.keys(false));
+        keys.remove(Push.COOKIE);
+        return keys;
     }
 
     public static int label(String key) {
@@ -206,10 +214,6 @@ public class ShareCode {
             dav.put("authMode", WebDavSetting.getAuthMode());
             root.put("webdav", dav);
         }
-        if (keys.contains(Push.COOKIE)) {
-            root.put("cookies", mapJson(CookieStore.snapshot()));
-            root.put("spider", mapJson(SpiderVault.collect()));
-        }
         if (keys.contains(Push.MOON)) {
             JSONObject moon = new JSONObject();
             // 只带站点网址：账号密码决定「谁的数据」，不外带，导入方本机账号原样保留
@@ -249,18 +253,6 @@ public class ShareCode {
             result.put(key, entry.getValue());
         }
         return result;
-    }
-
-    private static JSONObject mapJson(Map<String, String> map) {
-        JSONObject object = new JSONObject();
-        for (Map.Entry<String, String> entry : map.entrySet()) {
-            if (entry.getKey() == null || entry.getValue() == null) continue;
-            try {
-                object.put(entry.getKey(), entry.getValue());
-            } catch (Exception ignored) {
-            }
-        }
-        return object;
     }
 
     /* ---------- 混淆 / 加解密 ---------- */
