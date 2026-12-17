@@ -54,7 +54,12 @@ import javax.crypto.spec.SecretKeySpec;
 public class ShareCode {
 
     public static final String PREFIX = "LGSC1.";
-    public static final int MAX_LEN = 96 * 1024; // 交流通道一条消息不宜过大
+    /** 交流通道一条消息不宜过大；超过这个长度的码仍可复制 / 扫码 / 浏览器录入，只是不能发到交流频道 */
+    public static final int MAX_LEN = 96 * 1024;
+    /** 本地用码上限：只受二维码与文本选择能力约束，不再因为「勾选太多」直接拒绝生成 */
+    public static final int MAX_LEN_LOCAL = 512 * 1024;
+    /** 超限提示时最多逐项探测几项，避免大包重复整包编码拖慢后台线程 */
+    private static final int MAX_PROBE = 6;
     private static final int VERSION = 1;
     private static final int IV_LEN = 12;
     private static final int TAG_BITS = 128;
@@ -81,6 +86,60 @@ public class ShareCode {
 
     /** 生成分享码；内容过大返回以 TOO_LARGE 开头，调用方提示精简勾选项 */
     public static String encode(List<String> keys) {
+        // 旧口径保留（当前无调用点，UI 走 encodeDetailed）；直接单次编码，不做逐项体积估算
+        String code = encodeRaw(keys);
+        if (code.isEmpty()) return "";
+        return code.length() > MAX_LEN ? "TOO_LARGE" : code;
+    }
+
+    /** 一次生成的结果：码本身 + 是否超交流上限 + 各勾选单项的编码后体积（字符数），用于给准确提示 */
+    public static class EncodeResult {
+        public boolean ok = false;
+        public String code = "";
+        public boolean chatTooLarge = false;
+        /** 按体积从大到小排，元素 = 勾选项 key + "\t" + 字符数 */
+        public final List<String> sizes = new ArrayList<>();
+    }
+
+    /**
+     * 生成分享码并附带体积信息（马先生 12-17：勾了网盘登录态就报「勾选太多」，却不知道是哪一项）。
+     * 不再因为超过 96KB 就拒绝生成：码照出，只是标记 chatTooLarge，UI 层据此禁用「发到交流」、
+     * 保留复制 / 扫码 / 浏览器录入。只有超过本地上限（512KB）才判真失败。
+     * 单项体积用「去掉该项后整包缩了多少」估算，比逐个 JSON 序列化更贴近 gzip 后的真实开销。
+     */
+    public static EncodeResult encodeDetailed(List<String> keys) {
+        EncodeResult result = new EncodeResult();
+        try {
+            String code = encodeRaw(keys);
+            if (code.isEmpty()) { result.code = ""; return result; }
+            if (code.length() > MAX_LEN_LOCAL) { result.code = "TOO_LARGE"; return result; }
+            result.ok = true;
+            result.code = code;
+            result.chatTooLarge = code.length() > MAX_LEN;
+            if (result.chatTooLarge) {
+                // 整包本来就已经超 96KB，逐项再编一遍开销不小：最多算 MAX_PROBE 项，够给提示即可。
+                // 用 LinkedHashSet 去重，勾选项重复时不重复编码。
+                List<String> sorted = new ArrayList<>();
+                int probe = 0;
+                for (String key : new java.util.LinkedHashSet<>(keys)) {
+                    if (probe++ >= MAX_PROBE) break;
+                    List<String> rest = new ArrayList<>(keys);
+                    rest.remove(key);
+                    String without = encodeRaw(rest);
+                    long cost = without.isEmpty() ? code.length() : code.length() - without.length();
+                    sorted.add(key + "\t" + Math.max(0, cost));
+                }
+                sorted.sort((a, b) -> Long.compare(Long.parseLong(b.substring(b.indexOf('\t') + 1)),
+                        Long.parseLong(a.substring(a.indexOf('\t') + 1))));
+                result.sizes.addAll(sorted);
+            }
+            return result;
+        } catch (Exception e) {
+            return result;
+        }
+    }
+
+    private static String encodeRaw(List<String> keys) {
         try {
             JSONObject root = build(keys);
             byte[] plain = gzip(root.toString().getBytes(StandardCharsets.UTF_8));
@@ -92,8 +151,7 @@ public class ShareCode {
             byte[] all = new byte[IV_LEN + out.length];
             System.arraycopy(iv, 0, all, 0, IV_LEN);
             System.arraycopy(out, 0, all, IV_LEN, out.length);
-            String code = PREFIX + scramble(Base64.encodeToString(all, BASE64_FLAGS));
-            return code.length() > MAX_LEN ? "TOO_LARGE" : code;
+            return PREFIX + scramble(Base64.encodeToString(all, BASE64_FLAGS));
         } catch (Exception e) {
             return "";
         }

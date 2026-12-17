@@ -119,7 +119,7 @@ public class ShareActivity extends AppCompatActivity {
         });
 
         addTitle("设置分享码", tv);
-        addTip("参照局域网同步的勾选项挑内容，生成一串加密分享码。对方扫码、粘贴到浏览器辅助录入页，或在交流频道里点开卡片即可导入。昵称、设备 ID、同步账号等本机身份不会出现在分享码里；WebDAV 参数不含「同步标识」，影视站参数不含账号密码，这两项导入后仍保留本机自己的。", tv);
+        addTip("参照局域网同步的勾选项挑内容，生成一串加密分享码。对方扫码、粘贴到浏览器辅助录入页，或在交流频道里点开卡片即可导入；发到交流时会先让你选发到哪个已加入频道。码太长超过交流通道上限时仍可复制或用浏览器录入页，只是不能用交流频道发。昵称、设备 ID、同步账号等本机身份不会出现在分享码里；WebDAV 参数不含「同步标识」，影视站参数不含账号密码，这两项导入后仍保留本机自己的。", tv);
 
         addButton("分享本机设置", v -> chooseItems());
         addButton("导入设置", v -> chooseImport());
@@ -179,23 +179,21 @@ public class ShareActivity extends AppCompatActivity {
 
     private void generate(List<String> keys) {
         Task.execute(() -> {
-            String code = ShareCode.encode(keys);
+            ShareCode.EncodeResult r = ShareCode.encodeDetailed(keys);
             App.post(() -> {
-                if (code == null || code.isEmpty()) {
-                    Notify.show("生成分享码失败，请重试");
+                if (isFinishing() || isDestroyed()) return;
+                if (!r.ok || r.code.isEmpty()) {
+                    Notify.show("TOO_LARGE".equals(r.code) ? "内容超过本地分享上限，请分开生成" : "生成分享码失败，请重试");
                     return;
                 }
-                if ("TOO_LARGE".equals(code)) {
-                    Notify.show("内容过多，请少勾几项（播放记录/收藏最占空间）再生成");
-                    return;
-                }
-                lastCode = code;
-                showResult(code, keys.size());
+                lastCode = r.code;
+                showResult(r, keys.size());
             });
         });
     }
 
-    private void showResult(String code, int count) {
+    private void showResult(ShareCode.EncodeResult r, int count) {
+        String code = r.code;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
@@ -206,6 +204,15 @@ public class ShareActivity extends AppCompatActivity {
         info.setTextColor(Color.WHITE);
         info.setTextSize(14);
         box.addView(info);
+
+        if (r.chatTooLarge) {
+            TextView big = new TextView(this);
+            big.setText(overLimitTip(r));
+            big.setTextColor(0xFFFFCC80);
+            big.setTextSize(13);
+            big.setPadding(0, dp(10), 0, 0);
+            box.addView(big);
+        }
 
         Bitmap bitmap = code.length() <= 1800 ? QrHelper.encode(code, 640) : null;
         if (bitmap != null) {
@@ -234,13 +241,67 @@ public class ShareActivity extends AppCompatActivity {
         text.setPadding(0, dp(12), 0, 0);
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
-        new MaterialAlertDialogBuilder(this)
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
                 .setTitle("分享码已生成")
                 .setView(sv)
                 .setNegativeButton("关闭", null)
-                .setNeutralButton("发到交流", (d, w) -> sendToChat(code))
-                .setPositiveButton("复制分享码", (d, w) -> copy(code))
-                .show();
+                .setPositiveButton("复制分享码", (d, w) -> copy(code));
+        if (!r.chatTooLarge) builder.setNeutralButton("发到交流…", (d, w) -> chooseChatChannel(code));
+        builder.show();
+    }
+
+    /** 超长时给具体是哪几项占空间，不再笼统一句「勾选太多」 */
+    private String overLimitTip(ShareCode.EncodeResult r) {
+        StringBuilder sb = new StringBuilder("这串码超过交流通道上限（约 96KB），仍可复制或让对方用浏览器辅助录入页粘贴；发到交流不可用。\n占空间最多的几项：");
+        int n = 0;
+        for (String s : r.sizes) {
+            if (n >= 3) break;
+            int at = s.indexOf('\t');
+            if (at < 0) continue;
+            String key = s.substring(0, at);
+            long cost;
+            try {
+                cost = Long.parseLong(s.substring(at + 1));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (cost <= 0) continue;
+            sb.append("\n· ").append(getString(ShareCode.label(key))).append(" 约 ").append(cost / 1024).append(" KB");
+            n++;
+        }
+        if (n == 0) sb.append("\n（无法细算，可试着分开生成）");
+        sb.append("\n想发到交流，就分两次生成、每次少勾几项。");
+        return sb.toString();
+    }
+
+    /**
+     * 「发到交流」先选频道（马先生 12-17：原来直接发到当前频道，没得选）。
+     * 口径照 ChatManager.showShareChannelDialog：当前频道 + 已加入列表去重，
+     * 用 setItems 让 TV 遥控器方向键移焦点、确定键即选中即发送。
+     */
+    private void chooseChatChannel(String code) {
+        if (!com.fongmi.android.tv.setting.LowSpec.chat()) {
+            Notify.show("当前设备未启用交流模块");
+            return;
+        }
+        List<String> chs = com.fongmi.android.tv.chat.ChatClient.joinedChannels();
+        if (chs.isEmpty()) {
+            Notify.show("请先在交流中设置频道");
+            return;
+        }
+        String cur = ChatConfig.channel();
+        CharSequence[] items = new CharSequence[chs.size()];
+        for (int i = 0; i < chs.size(); i++) {
+            items[i] = chs.get(i).equals(cur) ? chs.get(i) + "（当前频道）" : chs.get(i);
+        }
+        try {
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle("选择分享到的频道")
+                    .setItems(items, (d, which) -> sendToChat(chs.get(which), code))
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Exception ignored) {
+        }
     }
 
     private void copy(String code) {
@@ -253,11 +314,11 @@ public class ShareActivity extends AppCompatActivity {
         }
     }
 
-    private void sendToChat(String code) {
+    private void sendToChat(String channel, String code) {
         // 断线时 sendSettingShare 不会插本地占位、也不会投递；旧版无条件弹「已发到当前交流频道」，
-        // 用户以为发出去了、对方却收不到。按本次发送结果给准确反馈。
-        ChatManager.SendResult r = ChatManager.get().sendSettingShare(ChatConfig.channel(), "设置分享码", code);
-        if (r.ok) Toast.makeText(this, "已发到当前交流频道", Toast.LENGTH_SHORT).show();
+        // 用户以为发出去了、对方却收不到。按本次发送结果给准确反馈（频道名是用户刚选的，明确回给他）。
+        ChatManager.SendResult r = ChatManager.get().sendSettingShare(channel, "设置分享码", code);
+        if (r.ok) Toast.makeText(this, "已发到频道：" + channel, Toast.LENGTH_SHORT).show();
         else Toast.makeText(this, "OFFLINE".equals(r.code) ? "交流服务器未连接，未发送，请检查网络后重试"
                 : "发送失败，请检查交流服务器连接后重试", Toast.LENGTH_LONG).show();
     }
