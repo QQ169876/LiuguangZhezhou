@@ -323,12 +323,6 @@ public class SearchActivity extends BaseActivity implements WordAdapter.OnClickL
             mBinding.aiSummary.setText(resId);
         }
 
-        @Override
-        public void onDirect(String keyword) {
-            if (expired()) return;
-            setKeyword(keyword);
-            go(keyword); // 已经翻译过的词，别再进一遍 onSearch（会又去问模型）
-        }
     };
 
     /** 用户又打字了：退出智能搜索，结果区还给热搜/联想词 */
@@ -345,7 +339,7 @@ public class SearchActivity extends BaseActivity implements WordAdapter.OnClickL
     /** 点了智能搜索给出的某一候选：拿准片名走正常的全站搜索 */
     @Override
     public void onItemClick(TmdbWork item) {
-        // 跟 onDirect 一样直接进结果页：这个名字已经定下来了，别再走一遍 onSearch 又去问模型
+        // 用户亲手选定才进结果页：这个名字已经定下来了，别再走一遍 onSearch 又去问模型
         setKeyword(item.getSearchName());
         go(item.getSearchName());
     }

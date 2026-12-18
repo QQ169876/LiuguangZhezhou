@@ -238,9 +238,13 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             float density = h.itemView.getResources().getDisplayMetrics().density;
             h.bubble.setMinimumWidth((int) ((72 + Math.min(dur, 60) * 1.6f) * density));
         } else if ("file".equals(m.kind)) {
-            String fn = m.fileName == null ? "" : m.fileName;
-            display = "[" + (ChatMedia.isImage(fn) ? "图片" : ChatMedia.isVideo(fn) ? "视频" : "附件") + "] " + fn
-                    + (ChatMedia.isMedia(fn) ? "（点击查看）" : "");
+            if (isCookieShare(text)) {
+                display = "分享了网盘登录状态（点击直接覆盖本机）";
+            } else {
+                String fn = m.fileName == null ? "" : m.fileName;
+                display = "[" + (ChatMedia.isImage(fn) ? "图片" : ChatMedia.isVideo(fn) ? "视频" : "附件") + "] " + fn
+                        + (ChatMedia.isMedia(fn) ? "（点击查看）" : "");
+            }
         } else {
             try {
                 org.json.JSONObject j = new org.json.JSONObject(text);
@@ -420,6 +424,15 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         }
     }
 
+    /** 登录态附件用 kind=file + payload 标记认（服务端 kind 白名单不收新类型） */
+    private static boolean isCookieShare(String plain) {
+        try {
+            return new org.json.JSONObject(plain).optInt(com.fongmi.android.tv.share.CookieShare.FLAG, 0) == 1;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     /**
      * 气泡颜色按消息类型区分（马先生 2026-12-02）：左右位置仍表示归属，颜色主要表示类型，
      * 方便在列表里一眼找到「分享配置 / 分享影视 / 分享剧集 / 语音 / 附件」。
@@ -434,8 +447,8 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
      */
     private static int bubbleColor(String kind, String plain, boolean mine, boolean unplayed) {
         int base;
-        if ("setting".equals(kind)) {
-            base = Color.parseColor("#FF6B4A8A");           // 紫：分享配置
+        if ("setting".equals(kind) || isCookieShare(plain)) {
+            base = Color.parseColor("#FF6B4A8A");           // 紫：分享配置 / 登录态
         } else if ("share".equals(kind)) {
             base = isSeriesShare(plain)
                     ? Color.parseColor("#FF2B7A78")          // 青：分享剧集

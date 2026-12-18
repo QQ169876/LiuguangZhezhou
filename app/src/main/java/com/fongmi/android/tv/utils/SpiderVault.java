@@ -127,6 +127,35 @@ public class SpiderVault {
         }
     }
 
+    /**
+     * 整份替换本机登录态（马先生 2026-12-18：交流附件收到登录态时直接覆盖，不合并）。
+     * 只清 collect() 认得出的那批键，绝不整目录删文件——files 里还有点播源 jar 的其它数据，
+     * 顾此失彼会把无关文件一起送走。清完再 apply 写回新的一份。
+     */
+    public static void overwrite(Map<String, String> data) {
+        try {
+            File files = App.get().getFilesDir();
+            for (String key : collect().keySet()) {
+                if (key == null) continue;
+                try {
+                    if (key.startsWith("f/")) {
+                        new File(files, key.substring(2)).delete();
+                    } else if (key.startsWith("s/")) {
+                        int split = key.indexOf('/', 2);
+                        if (split < 0) continue;
+                        App.get().getSharedPreferences(key.substring(2, split), 0).edit()
+                                .remove(key.substring(split + 1)).commit();
+                    } else if (key.startsWith("p/")) {
+                        Prefers.remove(key.substring(2));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        apply(data);
+    }
+
     /** 把收来的登录态写回本机对应位置（同步恢复 / 收到推送用） */
     public static void apply(Map<String, String> data) {
         if (data == null || data.isEmpty()) return;

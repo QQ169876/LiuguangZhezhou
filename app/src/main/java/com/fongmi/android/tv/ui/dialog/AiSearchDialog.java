@@ -101,11 +101,6 @@ public final class AiSearchDialog extends BaseBottomSheetDialog implements AiPic
         binding.tip.setVisibility(VISIBLE);
     }
 
-    @Override
-    public void onDirect(String keyword) {
-        pick(keyword);
-    }
-
     private void pick(String keyword) {
         dismissAllowingStateLoss();
         try {

@@ -38,8 +38,8 @@ public class AiSearchRunner {
     private static final long VERIFY_BUDGET = 4000L;
     /** 翻译关键词时验货的预算：这一路是要马上出结果的，等太久不如按原话搜 */
     private static final long WORD_BUDGET = 2500L;
-    /** 同类分类直取最多列几条 */
-    private static final int SAME_TYPE_LIMIT = 12;
+    /** 同类分类直取最多列几条：往丰富了补，补到清单上限为止 */
+    private static final int SAME_TYPE_LIMIT = AiSearch.MAX_PICKS;
 
     /**
      * 一句话里掺了这些说法，说明它不是现成的片名，直接拿去搜站里必定扑空。
@@ -76,13 +76,12 @@ public class AiSearchRunner {
 
         /** 没办成的固定文案：拒答 / AI 没回应 / 没想到合适的 */
         void onTip(int resId);
-
-        /** 理解成关键词：不用挑，直接拿这个词全站搜 */
-        void onDirect(String keyword);
     }
 
     public static void run(String question, View view) {
         view.onThinking();
+        // 搜索模式保持原有：模型做意图识别（JSON），客户端按类型出候选条目让用户挑，
+        // 用户点了才全站搜。马先生 2026-12-19 明确不改这条主路径。
         AiSearch.ask(question, plan -> dispatch(plan, question, view));
     }
 
@@ -214,12 +213,10 @@ public class AiSearchRunner {
                 view.onTip(R.string.ai_search_error);
                 break;
             case AiSearch.Plan.KEYWORD:
-                // 模型改写的词照样回站里对一遍：拿到站里真名再全站搜，命中才稳
-                final String asked = question == null ? "" : question;
-                Task.execute(() -> {
-                    final String word = stationWord(plan.keywords, asked);
-                    App.post(() -> view.onDirect(word));
-                });
+                // 马先生 2026-12-18：判断出来的不一定对，绝不替用户拍板直接搜。
+                // 把模型给的几种写法、以及它提名/猜到的片名都摆成候选条目，用户点了才全站搜
+                // （参考豆包对「XJYYL」那种做法：列优先猜想/容易混淆/可能是缩写截取，让他自己认）。
+                keywordRows(plan, view);
                 break;
             case AiSearch.Plan.ACTOR:
                 view.onSummary(plan.summary);
@@ -228,7 +225,7 @@ public class AiSearchRunner {
             case AiSearch.Plan.SIMILAR:
                 // 列表上方那行改成「这批片子的共同点」；模型没给就退回原来那句理解摘要
                 view.onSummary(plan.reason.isEmpty() ? plan.summary : plan.reason);
-                similar(plan, true, question, view);
+                similar(plan, question, view);
                 break;
             case AiSearch.Plan.DISCOVER:
                 view.onSummary(plan.summary);
@@ -237,11 +234,41 @@ public class AiSearchRunner {
         }
     }
 
+    /**
+     * keyword 也出候选单（马先生 2026-12-18）：模型给的几种写法 + 它提名的片名都摆出来，
+     * 有几条列几条，绝不因为「模型判成 keyword」就直接 go() 全站搜。
+     * 站内验货只用来补真名和海报、把命中的排前面，不决定上不上屏。
+     */
+    private static void keywordRows(AiSearch.Plan plan, AiSearchRunner.View view) {
+        view.onSummary(plan.summary);
+        List<TmdbWork> rows = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (int i = 0; i < plan.keywords.size() && rows.size() < AiSearch.MAX_PICKS; i++) {
+            String word = plan.keywords.get(i);
+            if (word.isEmpty() || !names.add(AiSiteProbe.plain(word))) continue;
+            rows.add(new TmdbWork(word, "", ResUtil.getString(R.string.ai_pick_guessed), TmdbWork.TYPE_WORD));
+        }
+        for (int i = 0; i < plan.titles.size() && rows.size() < AiSearch.MAX_PICKS; i++) {
+            String title = plan.titles.get(i);
+            if (title.isEmpty() || !names.add(AiSiteProbe.plain(title))) continue;
+            String note = i < plan.notes.size() ? plan.notes.get(i) : "";
+            rows.add(new TmdbWork(title, "", ResUtil.getString(R.string.ai_pick_guessed), TmdbWork.TYPE_WORD).withNote(note));
+        }
+        if (rows.isEmpty()) {
+            view.onTip(R.string.ai_search_empty);
+            return;
+        }
+        Task.execute(() -> {
+            List<TmdbWork> checked = verifyPicks(rows);
+            App.post(() -> view.onRows(checked));
+        });
+    }
+
     /** 点名演员：拉他的作品表；TMDB 靠不住就退成「拿人名直接搜」 */
     private static void actor(AiSearch.Plan plan, View view) {
         Tmdb.works(plan.actor, works -> {
             if (works != null && !works.isEmpty()) {
-                view.onRows(works.size() > 12 ? new ArrayList<>(works.subList(0, 12)) : works);
+                view.onRows(works.size() > AiSearch.MAX_PICKS ? new ArrayList<>(works.subList(0, AiSearch.MAX_PICKS)) : works);
             } else {
                 List<TmdbWork> fallback = new ArrayList<>();
                 fallback.add(new TmdbWork(plan.actor, "", ResUtil.getString(R.string.ai_pick_actor), TmdbWork.TYPE_WORD));
@@ -258,16 +285,13 @@ public class AiSearchRunner {
      *   ① 模型提名的每部作品都上屏，剧名下面直接铺它写的推荐理由；
      *   ② 站内验货只用来补真名、海报、「站里有片源」标记和排序，不再决定上不上屏
      *      （点剧名本来就是想拿这个名字去搜，站里有没有让他点了自己看）；
-     *   ③ 提名太少（不到 3 部）才用站内同类垫底，补齐到 10 条（列表可向下滚动）。
+     *   ③ 提名不够丰富时用站内同类往多了补，补到清单上限 20 条为止（列表可向下滚动）；
+     *      补不出来也不影响现有条目照常上屏，绝不因为不足 10 条就显示空。
      */
-    private static void similar(AiSearch.Plan plan, boolean withTags, String question, View view) {
+    private static void similar(AiSearch.Plan plan, String question, View view) {
         String ref = plan.similar.isEmpty() ? "" : plan.similar.get(0);
         List<TmdbWork> picks = recommend(plan, ref);
-        List<TmdbWork> tags = new ArrayList<>();
-        if (withTags) for (String tag : plan.tags) {
-            tags.add(new TmdbWork(tag, "", ResUtil.getString(R.string.ai_pick_tag), TmdbWork.TYPE_WORD));
-        }
-        if (picks.isEmpty() && tags.isEmpty() && ref.isEmpty()) {
+        if (picks.isEmpty() && ref.isEmpty()) {
             view.onTip(R.string.ai_search_empty);
             return;
         }
@@ -275,15 +299,15 @@ public class AiSearchRunner {
             List<TmdbWork> rows = verifyPicks(picks);
             Set<String> names = new HashSet<>();
             for (TmdbWork row : rows) names.add(AiSiteProbe.plain(row.getName()));
-            if (picks.size() < 3) {
-                int room = AiSearch.MAX_PICKS - rows.size(); // 补齐到 10 条，多出来的交给列表向下滚
-                for (TmdbWork work : sameType(ref)) {
-                    if (room-- <= 0) break;
-                    if (!names.add(AiSiteProbe.plain(work.getName()))) continue;
-                    rows.add(work);
-                }
+            // 往丰富了补：只补站里真有的同类片名，补到上限为止。
+            // ⚠️ 题材词（tags）绝不当搜索结果上屏（马先生 12-19：AI漫剧/穿越/历史/权谋/热血
+            // 标着「题材」摆一排，根本不是片名，点了只拿一个词去全站搜）。tags 只用于模型理解题材。
+            int room = AiSearch.MAX_PICKS - rows.size();
+            if (room > 0) for (TmdbWork work : sameType(ref)) {
+                if (room-- <= 0) break;
+                if (!names.add(AiSiteProbe.plain(work.getName()))) continue;
+                rows.add(work);
             }
-            if (rows.isEmpty()) rows.addAll(tags);
             if (rows.isEmpty() && question != null && !question.isEmpty()) AiSearch.drop(question);
             App.post(() -> {
                 if (rows.isEmpty()) view.onTip(R.string.ai_search_empty);
@@ -407,16 +431,12 @@ public class AiSearchRunner {
         boolean tv = !"movie".equals(plan.media);
         Tmdb.discover(movie, tv, plan.genre, plan.yearMin, plan.minRating, works -> {
             if (works != null && !works.isEmpty()) {
-                view.onRows(works);
+                view.onRows(works.size() > AiSearch.MAX_PICKS ? new ArrayList<>(works.subList(0, AiSearch.MAX_PICKS)) : works);
             } else if (!plan.titles.isEmpty()) {
-                similar(plan, false, question, view); // TMDB 没筛出来，拿模型提名的片名顶上
+                similar(plan, question, view); // TMDB 没筛出来，拿模型提名的片名顶上
             } else if (!plan.keywords.isEmpty()) {
-                // 模型把点名作品的「最新/第几季」误判成了泛推荐：别走 TMDB 空转，照关键词回站里搜
-                String asked = question == null ? "" : question;
-                Task.execute(() -> {
-                    final String word = stationWord(plan.keywords, asked);
-                    App.post(() -> view.onDirect(word));
-                });
+                // 同样不直接搜：把模型给的写法摆成候选条目让用户挑（马先生 2026-12-18）
+                keywordRows(plan, view);
             } else {
                 view.onTip(R.string.ai_search_empty);
             }

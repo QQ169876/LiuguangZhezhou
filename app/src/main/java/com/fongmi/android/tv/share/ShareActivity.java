@@ -206,37 +206,55 @@ public class ShareActivity extends AppCompatActivity {
         }
     }
 
-    /** 后台生成 → 直接发送；不在主线程碰大字符串、不塞 TextView / ClipData */
+    /**
+     * 后台生成 → 直接发送；不在主线程碰大字符串、不塞 TextView / ClipData。
+     * 勾了「网盘登录态」时这项不进分享码，改走交流附件（马先生 2026-12-18），
+     * 其余项照旧出码；两份都发到用户选定的同一个频道。
+     */
     private void generateAndSend(List<String> keys, String channel) {
         Task.execute(() -> {
-            ShareCode.EncodeResult r = ShareCode.encodeDetailed(keys);
+            boolean cookie = ShareCode.hasCookie(keys);
+            List<String> codeKeys = ShareCode.codeKeys(keys);
+            ShareCode.EncodeResult r = codeKeys.isEmpty() ? null : ShareCode.encodeDetailed(codeKeys);
+            byte[] cookieData = cookie ? CookieShare.pack() : null;
             App.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                if (!r.ok || r.code.isEmpty()) {
-                    Notify.show("TOO_LARGE".equals(r.code) ? "内容过多，请分开少勾几项再分享" : "生成分享内容失败，请重试");
-                    return;
-                }
-                if (r.chatTooLarge) {
-                    Notify.show(overLimitTip(r));
-                    return;
+                if (r != null) {
+                    if (!r.ok || r.code.isEmpty()) {
+                        Notify.show("TOO_LARGE".equals(r.code) ? "内容过多，请分开少勾几项再分享" : "生成分享内容失败，请重试");
+                        return;
+                    }
+                    if (r.chatTooLarge) {
+                        Notify.show(overLimitTip(r));
+                        return;
+                    }
                 }
                 // 发送本身也要在后台：sendSettingShare 内部会 decode 整包算摘要、还要再加密一遍组帧，
-                // 放主线程同样会卡死。只把「结果回话」切回主线程。
-                sendInBackground(channel, r.code);
+                // 附件上传也要加密，放主线程同样会卡死。只把「结果回话」切回主线程。
+                sendInBackground(channel, r == null ? "" : r.code, cookieData);
             });
         });
     }
 
-    private void sendInBackground(String channel, String code) {
+    private void sendInBackground(String channel, String code, byte[] cookieData) {
         Task.execute(() -> {
-            ChatManager.SendResult result = ChatManager.get().sendSettingShare(channel, "设置分享码", code);
-            final boolean ok = result != null && result.ok;
-            final String err = result == null ? "" : result.code;
+            final ChatManager.SendResult result = code.isEmpty() ? null : ChatManager.get().sendSettingShare(channel, "设置分享码", code);
+            final ChatManager.SendResult cookie = cookieData == null ? null : ChatManager.get().sendCookieShare(channel, cookieData);
+            final boolean codeOk = result == null || result.ok;
+            final boolean cookieOk = cookie == null || cookie.ok;
+            final String err = !codeOk ? result.code : (cookie == null ? "" : cookie.code);
             App.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
-                if (ok) Toast.makeText(this, "已发到频道：" + channel, Toast.LENGTH_SHORT).show();
-                else Toast.makeText(this, "OFFLINE".equals(err) ? "交流服务器未连接，未发送，请检查网络后重试"
-                        : "发送失败，请检查交流服务器连接后重试", Toast.LENGTH_LONG).show();
+                if (codeOk && cookieOk) {
+                    Toast.makeText(this, "已发到频道：" + channel, Toast.LENGTH_SHORT).show();
+                } else if (result != null && cookie != null && codeOk != cookieOk) {
+                    // 两份只成功了一份：如实说，别把已发出去的那份也说成没发
+                    Toast.makeText(this, cookieOk ? "登录状态已发到频道：" + channel + "，设置码发送失败"
+                            : "设置码已发到频道：" + channel + "，登录状态发送失败", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, "OFFLINE".equals(err) ? "交流服务器未连接，未发送，请检查网络后重试"
+                            : "发送失败，请检查交流服务器连接后重试", Toast.LENGTH_LONG).show();
+                }
             });
         });
     }

@@ -1318,6 +1318,51 @@ public class ChatActivity extends AppCompatActivity {
         }
     }
 
+    /** 是不是登录态附件：kind 必须留在服务端白名单里，靠 payload 的 cookie 标记认 */
+    private boolean isCookieShare(ChatMessage m) {
+        try {
+            return new org.json.JSONObject(m.getPlain()).optInt(com.fongmi.android.tv.share.CookieShare.FLAG, 0) == 1;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 网盘登录状态附件（马先生 2026-12-18）：下载密文 → 解密 → 直接覆盖本机登录态。
+     * 不弹风险确认、不合并；频道是用户自己选的，点这张卡片就是明确的导入动作。
+     */
+    private void onCookieClick(ChatMessage m) {
+        Toast.makeText(this, "正在接收登录状态…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            File f = ChatLimits.file(m.fileId);
+            if (!f.exists() && !ChatClient.get().download(m.channel, m.fileId, f)) {
+                runOnUiThread(() -> Toast.makeText(this, "登录状态附件下载失败或已过期", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            try {
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                java.io.FileInputStream fis = new java.io.FileInputStream(f);
+                byte[] buf = new byte[8192];
+                int k;
+                while ((k = fis.read(buf)) != -1) bos.write(buf, 0, k);
+                fis.close();
+                byte[] plain = ChatCrypto.decryptBytes(m.channel, bos.toByteArray());
+                com.fongmi.android.tv.share.CookieShare.overwrite(plain);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Toast.makeText(this, "网盘登录状态已覆盖本机", Toast.LENGTH_SHORT).show();
+                    try {
+                        ChatClient.get().checkSettings();
+                    } catch (Throwable ignored) {
+                    }
+                });
+            } catch (Exception e) {
+                com.fongmi.android.tv.utils.DebugLog.d("Chat", "登录状态导入失败：" + e);
+                runOnUiThread(() -> Toast.makeText(this, "登录状态导入失败", Toast.LENGTH_SHORT).show());
+            }
+        }, "chat-cookie-import").start();
+    }
+
     /** 交流频道里的设置分享卡片：先解密校验，再走风险确认 → 合并/覆盖 → 去重导入 */
     private void onSettingClick(ChatMessage m) {
         try {
@@ -1333,6 +1378,10 @@ public class ChatActivity extends AppCompatActivity {
         if (TextUtils.isEmpty(m.fileId)) return;
         if ("voice".equals(m.kind)) {
             playVoice(m);
+            return;
+        }
+        if (isCookieShare(m)) {
+            onCookieClick(m);
             return;
         }
         // 图片 / 视频走内置查看器，不再 ACTION_VIEW 调系统播放器（马先生 2026-12-02）

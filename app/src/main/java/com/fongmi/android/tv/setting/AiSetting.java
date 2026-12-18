@@ -46,8 +46,8 @@ public class AiSetting {
     public static final String ARK_MODEL = "doubao-seed-2-1-lite-260915";
     private static final int[] ARK_K = {13, 27, 30, 74, 71, 86, 93, 2, 25, 76, 89, 7, 87, 90, 87, 67, 95, 68, 65, 1, 17, 3, 67, 5, 26, 79, 94, 72, 74, 91, 86, 76, 84, 10, 19, 95, 68, 80, 11, 2, 0, 30, 81, 86, 76, 80};
 
-    /** 问一句最多等多久，超时就当没问 */
-    public static final long TIMEOUT = 5000L;
+    // 12-19：原来写死的「问一句最多等 5 秒」已撤（无任何调用点）。
+    // 超时统一由 AiChat 管：默认放宽，且能用 Prefers 覆盖，智能搜索单独走长读超时。
 
     /** 中继口令：打散存放防扫描器一眼扫到。泄露了不用发版，改服务器配置换口令即可 */
     private static final String MASK = "liuguang-zhezhou";

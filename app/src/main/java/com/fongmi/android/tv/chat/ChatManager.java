@@ -365,6 +365,52 @@ public class ChatManager {
         }
     }
 
+    /**
+     * 网盘登录态以附件形式发到选定频道（马先生 2026-12-18）：与聊天附件同一套加密/限额，
+     * 载荷是 CookieShare.pack() 打出来的那份 JSON。
+     * ⚠️ kind 必须用服务端白名单里的 file（chat-server/main.go 只认 text/share/voice/file/setting，
+     * 新 kind 会被强改成 text，对方就只剩空白框）；是不是登录态靠 payload 的 cookie 标记认。
+     */
+    public SendResult sendCookieShare(String channel, byte[] plain) {
+        if (!LowSpec.chat()) return result(false, "LOW_SPEC", 0);
+        if (TextUtils.isEmpty(channel) || plain == null || plain.length == 0) return result(false, "EMPTY", 0);
+        String localId = null;
+        try {
+            String name = com.fongmi.android.tv.share.CookieShare.FILE_NAME;
+            String cat = ChatLimits.categoryOf(name);
+            int limit = ChatClient.get().limitOf(cat);
+            if (plain.length > limit) return result(false, "TOO_LARGE", limit);
+            byte[] head = new byte[Math.min(8, plain.length)];
+            System.arraycopy(plain, 0, head, 0, head.length);
+            ChatLimits.FileInfo info = ChatLimits.FileInfo.create(name, plain.length, ChatCrypto.magic(head));
+            byte[] cipherBytes = ChatCrypto.encryptBytes(channel, plain);
+            ChatClient.UploadResult up = ChatClient.get().uploadChecked(channel, info, cipherBytes);
+            if (!up.ok) return result(false, up.code, up.limit);
+            if (!ChatClient.get().awaitConnected(1500)) return offline("登录态附件");
+            cacheCipher(info.id, cipherBytes);
+            JSONObject payload = new JSONObject();
+            payload.put("nick", ChatConfig.nick().isEmpty() ? ChatConfig.deviceId().substring(0, 6) : ChatConfig.nick());
+            payload.put("dev", ChatConfig.deviceId());
+            payload.put("fileId", info.id);
+            payload.put("fileName", info.name);
+            payload.put(com.fongmi.android.tv.share.CookieShare.FLAG, 1);
+            // 老客户端不认这个标记，会按普通附件显示；text 兜底保证任何解析路径都不会出现空白框
+            payload.put("text", "分享了网盘登录状态（点击导入）");
+            String id = java.util.UUID.randomUUID().toString().replace("-", "");
+            localId = id;
+            sendLocal(channel, com.fongmi.android.tv.share.CookieShare.KIND, payload.toString(), info, id);
+            if (!ChatClient.get().sendMessage(channel, com.fongmi.android.tv.share.CookieShare.KIND, payload.toString(), info, id)) {
+                rollbackLocal(id);
+                return offline("登录态附件");
+            }
+            return result(true, "", 0);
+        } catch (Exception e) {
+            if (localId != null) rollbackLocal(localId);
+            com.fongmi.android.tv.utils.DebugLog.d("Chat", "登录态附件发送异常：" + e);
+            return result(false, "EXCEPTION", 0);
+        }
+    }
+
     /** 发送附件：先加密后上传，再发消息 */
     public SendResult sendFile(String channel, Uri uri, String kind, String forceExt) {
         if (!LowSpec.chat()) return result(false, "LOW_SPEC", 0);

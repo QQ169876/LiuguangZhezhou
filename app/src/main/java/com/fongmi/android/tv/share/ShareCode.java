@@ -76,16 +76,27 @@ public class ShareCode {
     }
 
     /**
-     * 可分享项：与局域网推送勾选项一致，但**排除「网盘登录态」**（马先生 2026-12-17）。
-     * 登录态是散落在 files/TV、spUtils、404 prefs 里的一堆文件（单文件可到 256KB、本机 43 项），
-     * 走局域网推送是 HTTP POST 直传（上限 2MB），天然扛得住；而分享码要把整包压成一串字符
-     * 塞进一条交流消息（96KB 上限），硬塞进来只会撑爆、还会在主线程拖出卡顿。
-     * 结论：登录态只在「局域网推送」里用，不进设置分享码。
+     * 可分享项：与局域网推送勾选项一致，含「网盘登录态」（马先生 2026-12-18 改）。
+     * 登录态**不进分享码**：它是散落在 files/TV、spUtils、404 prefs 里的一堆文件
+     * （单文件可到 256KB、本机 43 项），压成一串字符塞进一条交流消息（96KB 上限）会撑爆、
+     * 还曾在主线程拖出卡顿（12-17 22:20 线上卡死）。
+     * 现在勾了 COOKIE 时走**交流附件**直传（与聊天消息同一套加密/限额），见 ShareActivity.generateAndSend；
+     * 其余项照旧 encodeDetailed 出码。局域网推送 Push.cookie() 口径不变。
      */
     public static List<String> keys() {
-        List<String> keys = new ArrayList<>(Push.keys(false));
-        keys.remove(Push.COOKIE);
-        return keys;
+        return new ArrayList<>(Push.keys(false));
+    }
+
+    /** 勾选项里是否带了网盘登录态（要走附件那条路，不能进分享码） */
+    public static boolean hasCookie(List<String> keys) {
+        return keys != null && keys.contains(Push.COOKIE);
+    }
+
+    /** 出码用的清单：把登录态剔掉，剩下的照旧压成分享码 */
+    public static List<String> codeKeys(List<String> keys) {
+        List<String> rest = new ArrayList<>(keys);
+        rest.remove(Push.COOKIE);
+        return rest;
     }
 
     public static int label(String key) {

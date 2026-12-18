@@ -48,7 +48,18 @@ public class AiChat {
     /** 自建模型撞到限额/欠费这类，冷个五分钟再来，别每问一句都先撞一次墙 */
     private static final long USER_COOLDOWN = 5 * 60 * 1000L;
 
+    /**
+     * 超时不再写死（马先生 2026-12-19）：默认放宽，且允许本机用 Prefers 覆盖，不用发版就能调。
+     * 普通出口（合集判定 / 补演员 / 刷剧推荐）仍走短读超时，绝不拖慢播放；
+     * **只有智能搜索用长读超时**——TokenHub 上会思考的模型实测 16~110s 才回话，
+     * 沿用 8s 必然每次超时回落，等于没配。
+     */
+    private static final int CONNECT_SEC = 10;
+    private static final int READ_SEC = 8;
+    private static final int READ_SEC_SEARCH = 60;
+
     private static volatile OkHttpClient client;
+    private static volatile OkHttpClient slowClient;
     /** 每条通道冷却到什么时候（key 是模型 id） */
     private static final Map<String, Long> downUntil = new ConcurrentHashMap<>();
 
@@ -62,6 +73,15 @@ public class AiChat {
      * 抠完还剩什么就发什么；整句都是违禁词的直接拒发，一个字节都不外发，上层当「没问」。
      */
     public static String chat(String system, String user) throws Exception {
+        return chat(system, user, sec("ai_read_sec", READ_SEC));
+    }
+
+    /** 智能搜索专用：会思考的模型可能几十秒才回话，给它单独的读超时，其它出口仍是短超时 */
+    public static String chatForSearch(String system, String user) throws Exception {
+        return chat(system, user, sec("ai_read_search_sec", READ_SEC_SEARCH));
+    }
+
+    private static String chat(String system, String user, int readSec) throws Exception {
         if (!LowSpec.ai()) throw new IOException("Low-spec mode: AI disabled");
         String safe = user == null ? "" : AiGuard.scrub(user);
         if (safe.isEmpty()) { // 抠光了＝整句都是违禁词：拒答，不外发
@@ -77,7 +97,7 @@ public class AiChat {
         for (int idx = first; idx < list.size(); idx++) {
             AiModel model = list.get(idx);
             try {
-                String content = call(model, system, user);
+                String content = call(model, system, user, readSec);
                 if (idx != first) DebugLog.d("AiChat", name(model) + " 接住了这单");
                 return content;
             } catch (Exception e) {
@@ -94,7 +114,7 @@ public class AiChat {
      */
     public static String probe(AiModel model) {
         try {
-            call(model, "只回答两个字：收到", "收到");
+            call(model, "只回答两个字：收到", "收到", READ_SEC);
             return null;
         } catch (Throwable e) {
             return reasonOf(e);
@@ -111,7 +131,7 @@ public class AiChat {
         return 0;
     }
 
-    private static String call(AiModel model, String system, String user) throws Exception {
+    private static String call(AiModel model, String system, String user, int readSec) throws Exception {
         boolean ark = AiModel.BUILTIN_DOUBAO.equals(model.getId());
         JSONObject body = new JSONObject();
         body.put("model", model.getModel());
@@ -125,7 +145,7 @@ public class AiChat {
                 .addHeader("Authorization", "Bearer " + model.getKey())
                 .post(RequestBody.create(JSON, body.toString()))
                 .build();
-        try (Response response = http().newCall(request).execute()) {
+        try (Response response = http(readSec).newCall(request).execute()) {
             if (response.body() == null) throw new IOException(name(model) + " 没给响应体");
             String text = response.body().string();
             if (!response.isSuccessful()) throw new HttpError(name(model) + " HTTP " + response.code(), response.code());
@@ -153,20 +173,33 @@ public class AiChat {
         return name.isEmpty() ? model.getModel() : name;
     }
 
-    private static OkHttpClient http() {
-        if (client == null) {
-            synchronized (AiChat.class) {
-                if (client == null) {
-                    client = new OkHttpClient.Builder()
-                            .connectTimeout(5, TimeUnit.SECONDS)
-                            .readTimeout(8, TimeUnit.SECONDS)
-                            .retryOnConnectionFailure(true)
-                            .addInterceptor(new FailoverInterceptor()) // 千问中继域名连不上时换备用域名；豆包的域名不在名单里，直接过
-                            .build();
-                }
+    /** 秒数可从 Prefers 覆盖（键 ai_connect_sec / ai_read_sec / ai_read_search_sec），不用发版就能调 */
+    private static int sec(String key, int fallback) {
+        int v = com.github.catvod.utils.Prefers.getInt(key, fallback);
+        return v >= 1 && v <= 300 ? v : fallback;
+    }
+
+    private static OkHttpClient http(int readSec) {
+        boolean slow = readSec > READ_SEC;
+        OkHttpClient cached = slow ? slowClient : client;
+        if (cached != null) return cached;
+        synchronized (AiChat.class) {
+            if (slow) {
+                if (slowClient == null) slowClient = build(readSec);
+                return slowClient;
             }
+            if (client == null) client = build(readSec);
+            return client;
         }
-        return client;
+    }
+
+    private static OkHttpClient build(int readSec) {
+        return new OkHttpClient.Builder()
+                .connectTimeout(sec("ai_connect_sec", CONNECT_SEC), TimeUnit.SECONDS)
+                .readTimeout(readSec, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .addInterceptor(new FailoverInterceptor()) // 千问中继域名连不上时换备用域名；豆包的域名不在名单里，直接过
+                .build();
     }
 
     /** 带 HTTP 状态码的失败：429/402/403 一类是限额/欠费/禁用，冷却要长 */
