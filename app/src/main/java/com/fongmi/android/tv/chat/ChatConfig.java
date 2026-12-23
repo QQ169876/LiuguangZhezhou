@@ -117,6 +117,10 @@ public class ChatConfig {
     /** 未播放的语音消息 id（只记别人发来、本机还没播完的）：气泡用亮一档的蓝区分。
      *  本机独有，不参与任何同步；只存未播的，历史 / 老版本消息默认算已听，升级后不会满屏变色。 */
     private static final String KEY_VOICE_UNPLAYED = "chat_voice_unplayed";
+    /** 交流界面风格（本机视觉偏好，默认跟随系统配色）：三个固定值 pink / aurora / light */
+    private static final String KEY_STYLE = "chat_style";
+    /** 是否跟随系统配色（默认开）：暗色→流光青蓝、亮色→清爽亮色；手动选风格时自动关闭 */
+    private static final String KEY_STYLE_FOLLOW = "chat_style_follow";
     private static final int MAX_VOICE_UNPLAYED = 500;
     private static final LinkedHashSet<String> VOICE_UNPLAYED = new LinkedHashSet<>();
     private static boolean voiceUnplayedLoaded;
@@ -412,6 +416,49 @@ public class ChatConfig {
     }
 
     /**
+     * 交流界面风格是否跟随系统配色（马先生 2026-12-23 定，默认开）：
+     * 系统暗色 → 方案 B 流光青蓝；系统亮色 → 方案 C 清爽亮色；
+     * 少女粉（方案 A）不参与自动跟随，只由用户手动选择。
+     * 每台设备各自的视觉偏好，本机独有、不参与同步（见 isLocalOnlyKey ⑯⑰）。
+     */
+    public static boolean followSystem() {
+        return Prefers.getBoolean(KEY_STYLE_FOLLOW, true);
+    }
+
+    public static void followSystem(boolean value) {
+        Prefers.put(KEY_STYLE_FOLLOW, value);
+    }
+
+    /** 用户手动指定的风格，默认流光青蓝；只认三个固定值，未知值一律回落默认 */
+    public static String styleManual() {
+        String v = Prefers.getString(KEY_STYLE, ChatStyle.DEFAULT);
+        return ChatStyle.STYLE_PINK.equals(v) || ChatStyle.STYLE_LIGHT.equals(v)
+                || ChatStyle.STYLE_AURORA.equals(v) ? v : ChatStyle.DEFAULT;
+    }
+
+    /** 手动选风格即退出「跟随系统配色」，避免选完又被系统配色覆盖 */
+    public static void styleManual(String value) {
+        String v = ChatStyle.STYLE_LIGHT.equals(value) ? ChatStyle.STYLE_LIGHT
+                : ChatStyle.STYLE_PINK.equals(value) ? ChatStyle.STYLE_PINK : ChatStyle.DEFAULT;
+        Prefers.put(KEY_STYLE, v);
+        Prefers.put(KEY_STYLE_FOLLOW, false);
+    }
+
+    /** 当前实际生效的交流页风格 */
+    public static String style() {
+        if (followSystem()) return ChatStyle.systemLight() ? ChatStyle.STYLE_LIGHT : ChatStyle.STYLE_AURORA;
+        return styleManual();
+    }
+
+    /** 同步落地校验：只接受三个已知风格值 */
+    public static boolean isStyleKey(String key, Object value) {
+        if (!KEY_STYLE.equals(key)) return true;
+        return ChatStyle.STYLE_PINK.equals(value)
+                || ChatStyle.STYLE_AURORA.equals(value)
+                || ChatStyle.STYLE_LIGHT.equals(value);
+    }
+
+    /**
      * 全屏播放时新消息静音：默认开。看片全屏收到新消息时不响提示音，
      * 但不影响通知横幅 / 浮层 / 未读角标，也不影响语音消息是否自动播放
      * （那由 autoPlayVoice() + noAutoVoiceFullscreen() 两个开关决定），更不影响手动点开语音。
@@ -667,6 +714,9 @@ public class ChatConfig {
      * ⑭ chat_voice_unplayed 未播语音标记：每台设备各自听没听过，同步过去等于替别的设备擅自把
      *    它还没听的语音标成已听（或反过来），气泡颜色全乱。
      * ⑮ chat_voice_gain 语音消息播放增益：同 ⑬，每台设备扬声器 / 功放不同，音量硬套过去不合适。
+     * ⑯ chat_style 交流界面风格：每台设备各自的视觉偏好（且是否跟随系统配色由本机系统决定），
+     *    同步过去等于把手机 / 电视的配色硬套到另一台。
+     * ⑰ chat_style_follow 跟随系统配色开关：依赖本机系统暗 / 亮模式，同样不参与跨设备同步。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
@@ -676,7 +726,8 @@ public class ChatConfig {
                 || KEY_LOCK_BOOT.equals(key) || KEY_LOCK_SHOW_MESSAGE.equals(key)
                 || KEY_LOCK_UNREAD.equals(key) || KEY_MEDIA_CARD.equals(key)
                 || KEY_SERVER_MIGRATED.equals(key) || KEY_SERVER_INDEX.equals(key)
-                || KEY_SEP_VOLUME.equals(key) || KEY_VOICE_GAIN.equals(key) || KEY_VOICE_UNPLAYED.equals(key);
+                || KEY_SEP_VOLUME.equals(key) || KEY_VOICE_GAIN.equals(key) || KEY_VOICE_UNPLAYED.equals(key)
+                || KEY_STYLE.equals(key) || KEY_STYLE_FOLLOW.equals(key);
     }
 
     /**
@@ -783,7 +834,7 @@ public class ChatConfig {
                     continue;
                 }
                 if (isLocalOnlyKey(key)) continue;
-                if (!isToneKind(key, value)) continue; // 未知提示音值不落地，避免同步包塞坏值
+                if (!isToneKind(key, value) || !isStyleKey(key, value)) continue; // 未知提示音 / 风格值不落地
                 Prefers.put(key, value);
             }
         } catch (Exception ignored) {

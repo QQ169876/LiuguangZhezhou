@@ -63,6 +63,8 @@ public class ChatSettingActivity extends AppCompatActivity {
     private CheckBox toneBox;
     private Button tonePickBtn;
     private String pendingTone;
+    /** 交流页界面风格：四选项按钮，默认跟随系统（暗色→暗色方案、亮色→明亮方案） */
+    private Button styleBtn;
     /** 「滋」间隔提示音音量：0~100，默认 50。选中即落盘并试听，改动即时生效 */
     private Button sepVolBtn;
     private int pendingSepVolume;
@@ -136,7 +138,8 @@ public class ChatSettingActivity extends AppCompatActivity {
             lockModeLinking = false;
         }
         refreshing = false;
-        // 从系统设置页（通知 / 全屏通知 / 电池优化 / 自启动）返回时刷新一遍状态说明
+        // 从系统设置页（深色模式 / 通知 / 自启动）返回时刷新按钮上显示的当前选项
+        if (styleBtn != null) styleBtn.setText(styleLabel());
         updateLockMode();
         updateLockHint();
     }
@@ -187,6 +190,11 @@ public class ChatSettingActivity extends AppCompatActivity {
         // 只有地址真变了才重连，避免每敲一个字符就把聊天连接断一次。
         serverEdit.setOnFocusChangeListener((v, hasFocus) -> { if (!hasFocus) commitServer(); });
         addHint(root, "交流数据中继服务器地址。");
+
+        addSection(root, "界面风格");
+        // 马先生 2026-12-23：一个按钮给四个选项，点选即执行，不要任何说明与提示。
+        // 默认「跟随系统」（暗色→暗色方案、亮色→明亮方案），粉色方案只能手动选。
+        styleBtn = addButton(root, styleLabel(), v -> chooseStyle());
 
         addSection(root, "昵称设置");
         nickEdit = addField(root, "昵称", ChatConfig.nick(), "用于消息显示的昵称");
@@ -785,6 +793,33 @@ public class ChatSettingActivity extends AppCompatActivity {
             persistAll();
             if (after != null) after.run();
         });
+    }
+
+    /** 按钮文案只显示当前生效的选项，不带任何说明 */
+    private String styleLabel() {
+        if (ChatConfig.followSystem()) return "界面风格：跟随系统";
+        String s = ChatConfig.styleManual();
+        if (ChatStyle.STYLE_PINK.equals(s)) return "界面风格：粉色方案";
+        if (ChatStyle.STYLE_LIGHT.equals(s)) return "界面风格：明亮方案";
+        return "界面风格：暗色方案";
+    }
+
+    /**
+     * 四个选项直接点选执行（马先生 2026-12-23）：跟随系统 / 粉色方案 / 暗色方案 / 明亮方案。
+     * 不弹说明、不弹提示、不给 Toast，选中即落盘并刷新按钮文案；返回交流页即时生效。
+     * ⚠️ 只用 setItems 不设 setMessage：AppCompat 对话框里 setMessage 会把列表挤没，
+     * 之前「只有一个提示、没有选项」就是这个原因。TV 遥控器点选即执行的口径与分享选频道一致。
+     */
+    private void chooseStyle() {
+        String[] labels = {"跟随系统", "粉色方案", "暗色方案", "明亮方案"};
+        new AlertDialog.Builder(this)
+                .setItems(labels, (d, which) -> {
+                    if (which == 0) ChatConfig.followSystem(true);
+                    else ChatConfig.styleManual(which == 1 ? ChatStyle.STYLE_PINK
+                            : which == 2 ? ChatStyle.STYLE_AURORA : ChatStyle.STYLE_LIGHT);
+                    if (styleBtn != null) styleBtn.setText(styleLabel());
+                })
+                .show();
     }
 
     private String toneLabel() {

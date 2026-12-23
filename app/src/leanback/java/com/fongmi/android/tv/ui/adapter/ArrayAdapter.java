@@ -7,9 +7,7 @@ import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
-import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.AdapterArrayBinding;
-import com.fongmi.android.tv.utils.ResUtil;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,16 +16,10 @@ public class ArrayAdapter extends RecyclerView.Adapter<ArrayAdapter.ViewHolder> 
 
     private final OnClickListener mListener;
     private final List<String> mItems;
-    private final String backward;
-    private final String forward;
-    private final String reverse;
 
     public ArrayAdapter(OnClickListener listener) {
         mListener = listener;
         mItems = new ArrayList<>();
-        forward = ResUtil.getString(R.string.play_forward);
-        reverse = ResUtil.getString(R.string.play_reverse);
-        backward = ResUtil.getString(R.string.play_backward);
     }
 
     public void addAll(List<String> items) {
@@ -56,8 +48,11 @@ public class ArrayAdapter extends RecyclerView.Adapter<ArrayAdapter.ViewHolder> 
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         String text = mItems.get(position);
         holder.binding.text.setText(text);
-        if (text.equals(reverse)) holder.binding.getRoot().setOnClickListener(view -> mListener.onRevSort());
-        else if (text.equals(backward) || text.equals(forward)) holder.binding.getRoot().setOnClickListener(view -> mListener.onRevPlay(holder.binding.text));
+        // 前两项是固定操作按钮：0=选集排序、1=播放方向；从 2 起才是「1-20」这类分组标签
+        //（VideoActivity 里选集定位也是按 position > 1 算的，两边口径一致）。
+        // 以前按文字匹配，排序按钮改成随状态显示「倒序/正序」后就认不出来了，所以改按位置分派。
+        if (position == 0) holder.binding.getRoot().setOnClickListener(view -> mListener.onRevSort());
+        else if (position == 1) holder.binding.getRoot().setOnClickListener(view -> mListener.onRevPlay(holder.binding.text));
         else holder.binding.getRoot().setOnClickListener(null);
     }
 

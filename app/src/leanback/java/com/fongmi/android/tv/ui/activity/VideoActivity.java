@@ -377,6 +377,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mBinding.video.setOnClickListener(view -> onVideo());
         mBinding.change.setOnClickListener(view -> onChange());
         mBinding.share.setOnClickListener(view -> onShare());
+        mBinding.sort.setOnClickListener(view -> onRevSort()); // 剧集排序，跟选区那排的「倒序/正序」同一个动作
         mBinding.content.setOnClickListener(view -> onContent());
         mBinding.control.action.cast.setOnClickListener(view -> onBroadcast());
         mBinding.control.action.cast.setOnLongClickListener(view -> {
@@ -1079,9 +1080,13 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
 
     private void setArrayAdapter(int size) {
         List<String> items = new ArrayList<>();
-        items.add(getString(R.string.play_reverse));
+        // 第一项是选集排序按钮，文字随状态变：当前正序就写「倒序」（点了切倒序），反之写「正序」
+        items.add(getString(mHistory.isRevSort() ? R.string.play_asc : R.string.play_reverse));
         items.add(getString(mHistory.getRevPlayText()));
         mBinding.array.setVisibility(size > 1 ? View.VISIBLE : View.GONE);
+        mBinding.sort.setVisibility(size > 1 ? View.VISIBLE : View.GONE); // 单集没有可排的，别摆个空按钮
+        // 排序按钮藏起来时把「分享」的右边界收回它自己，别让遥控器按右键落到下面一排去
+        mBinding.share.setNextFocusRightId(size > 1 ? R.id.sort : R.id.share);
         if (mHistory.isRevSort()) for (int i = size; i > 0; i -= 20) items.add(i + "-" + Math.max(i - 19, 1));
         else for (int i = 0; i < size; i += 20) items.add((i + 1) + "-" + Math.min(i + 20, size));
         mArrayAdapter.addAll(items);

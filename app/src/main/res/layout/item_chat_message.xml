@@ -51,8 +51,22 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="start"
-                android:orientation="vertical"
+                android:orientation="horizontal"
                 android:padding="9dp">
+
+                <!-- 清爽亮色风格下的类型色小色条；其余风格恒为 gone，不占宽 -->
+                <View
+                    android:id="@+id/chatTypeBar"
+                    android:layout_width="3dp"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="center_vertical"
+                    android:layout_marginEnd="6dp"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
 
                 <!-- 图片 / 视频缩略图：宽高由 ChatAdapter 按原始比例动态计算，保持不裁切、不过大也不过小 -->
                 <FrameLayout
@@ -88,6 +102,8 @@
                     android:textColor="@android:color/white"
                     android:textSize="15sp"
                     android:textIsSelectable="true" />
+
+                </LinearLayout>
 
             </LinearLayout>
 

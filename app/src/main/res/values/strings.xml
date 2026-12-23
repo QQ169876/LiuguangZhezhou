@@ -73,6 +73,8 @@
     <string name="play_invert">Invert</string>
     <string name="play_across">Across</string>
     <string name="play_reverse">Reverse</string>
+    <string name="play_asc">Normal</string>
+    <string name="play_sort">Sort</string>
     <string name="play_track_text">Text</string>
     <string name="play_track_audio">Audio</string>
     <string name="play_track_video">Video</string>
@@ -679,6 +681,9 @@
     <!-- Update -->
     <string name="update_version">New version <xliff:g name="name">%s</xliff:g></string>
     <string name="update_check">Checking for updates…</string>
+    <string name="update_download">Downloading update package</string>
+    <string name="update_download_desc">Downloading the installation package, progress is shown on the button. The update dialog appears when the download finishes.</string>
+    <string name="update_download_fail">Failed to download the package. Check the network and tap the version again.</string>
     <string name="update_reinstall">Reinstall</string>
     <string name="setting_reinstall_hint">重装当前版本</string>
     <string name="update_reinstall_fetch">正在取安装包…</string>

@@ -118,6 +118,9 @@ public class Updater implements Download.Callback, UpdateListener {
     private java.lang.ref.WeakReference<FragmentActivity> pendingActivity;
     /** 按 tag 判重：10 分钟一轮可能新建 Updater 实例，别每轮叠一层更新框 */
     private static volatile String shownTag;
+    /** 手动点版本号时的下载进度框：只在 forced 那一轮显示，自动检查与后台预下载一律不弹 */
+    private UpdateDialog progressDialog;
+    private boolean progressShown;
 
     private Updater() {
     }
@@ -707,10 +710,13 @@ public class Updater implements Download.Callback, UpdateListener {
             // 手动点「检查更新」给一句反馈，别让人点了没反应（自动检查保持安静）
             if (forced) App.post(() -> Notify.show(R.string.update_check));
             if (prefetched(tag)) {
-                // 这一版已经下好了（整点预下载），不用再下，等合适时机直接弹
+                // 这一版已经下好了（整点预下载），不用再下，也不用显示进度，等合适时机直接弹
                 App.post(this::showPending);
                 return;
             }
+            // 手动点版本号：下载期间给一个带百分比的进度框（马先生 2026-12-23）。
+            // 自动更新、后台静默预下载、重新安装都不走这里，行为完全保持现状。
+            if (forced) App.post(this::showProgress);
             if (straight(best.route)) {
                 // 自建源和 Gitee 都是直连，就这一条路，不用再挑线路测速。
                 // 但别的源还是要留在备用名单里 —— 万一这一条下载中途挂了，还能自动换下家，
@@ -724,15 +730,61 @@ public class Updater implements Download.Callback, UpdateListener {
             }
             // 后台开下：下完由 success() 弹提示，失败由 error()/next() 换线路重试
             if (download != null) download.start(this);
-            else fail(R.string.update_check_fail);
+            else fail(R.string.update_download_fail);
         } catch (Exception e) {
             e.printStackTrace();
             fail(R.string.update_check_fail);
         }
     }
 
+    /**
+     * 手动点版本号后的「正在下载安装包」进度框：按钮上显示百分比，取消按钮掐下载。
+     * 只影响手动那一轮的交互反馈，下载通道、断点续传、换线路重试与自动更新一概不变。
+     * 用 WeakReference 拿住的页面可能已经切走，状态不对就退化成原来的一句话提示，绝不崩。
+     */
+    private void showProgress() {
+        if (progressShown || !forced) return;
+        FragmentActivity activity = pendingActivity == null ? null : pendingActivity.get();
+        if (activity == null || activity.isDestroyed() || activity.isFinishing()
+                || activity.getSupportFragmentManager().isStateSaved()) {
+            Notify.show(R.string.update_download);
+            return;
+        }
+        try {
+            progressShown = true;
+            progressDialog = UpdateDialog.create()
+                    .title(ResUtil.getString(R.string.update_download))
+                    .desc(ResUtil.getString(R.string.update_download_desc))
+                    .listener(new UpdateListener() {
+                        @Override
+                        public void onCancel(View view) {
+                            if (download != null) download.cancel();
+                            dismissProgress();
+                            Notify.show(R.string.update_skip);
+                        }
+
+                        @Override
+                        public void onConfirm(View view) { // 下载中按钮就是进度条，点了没动作
+                        }
+                    })
+                    .show(activity);
+        } catch (Exception ignored) {
+            progressDialog = null;
+            Notify.show(R.string.update_download);
+        }
+    }
+
+    private void dismissProgress() {
+        try {
+            if (progressDialog != null) progressDialog.dismiss();
+        } catch (Exception ignored) {
+        }
+        progressDialog = null;
+    }
+
     /** 手动检查失败了一定要出声，以前是静悄悄返回，只能再点一次碰运气 */
     private void fail(int resId) {
+        App.post(() -> dismissProgress());
         if (!forced) return;
         App.post(() -> Notify.show(resId));
     }
@@ -1291,6 +1343,7 @@ public class Updater implements Download.Callback, UpdateListener {
     @Override
     public void onCancel(View view) {
         Setting.putUpdateSkip(tag);
+        dismissProgress();
         Notify.show(R.string.update_skip);
         if (download != null) download.cancel();
         dismiss();
@@ -1299,7 +1352,13 @@ public class Updater implements Download.Callback, UpdateListener {
     @Override
     public void error(String msg) {
         if (!next()) {
-            Notify.show(msg);
+            // 手动那一轮的进度框到此收摊，换成明确的失败提示，别留个 0% 的框挂着
+            if (forced) {
+                App.post(this::dismissProgress);
+                Notify.show(R.string.update_download_fail);
+            } else {
+                Notify.show(msg);
+            }
             dismiss();
         }
     }
@@ -1336,6 +1395,7 @@ public class Updater implements Download.Callback, UpdateListener {
     }
 
     private void dismiss() {
+        dismissProgress();
         try {
             if (dialog != null) dialog.dismiss();
         } catch (Exception ignored) {
@@ -1347,6 +1407,7 @@ public class Updater implements Download.Callback, UpdateListener {
     @Override
     public void progress(int progress) {
         if (dialog != null) dialog.setProgress(progress);
+        if (progressDialog != null) progressDialog.setProgress(progress);
     }
 
     @Override
@@ -1361,6 +1422,7 @@ public class Updater implements Download.Callback, UpdateListener {
             Prefers.put("update_tag", tag);
             Prefers.put("update_prefetched", true);
         }
+        App.post(this::dismissProgress);
         App.post(() -> showPending());
     }
 

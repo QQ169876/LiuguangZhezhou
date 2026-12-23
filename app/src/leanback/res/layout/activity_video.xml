@@ -230,7 +230,7 @@
             android:focusable="true"
             android:focusableInTouchMode="true"
             android:gravity="center"
-            android:nextFocusRight="@id/share"
+            android:nextFocusRight="@id/sort"
             android:nextFocusLeft="@id/change"
             android:nextFocusUp="@id/actor"
             android:nextFocusDown="@id/flag"
@@ -239,6 +239,29 @@
             android:textColor="@color/white"
             android:textSize="16sp"
             app:drawableStartCompat="@drawable/ic_detail_share" />
+
+        <!-- 剧集排序：跟手机版「剧集」旁边那个排序图标一个作用，切正序/倒序，只有多集才有意义 -->
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/sort"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:background="@drawable/selector_item"
+            android:drawablePadding="6dp"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:gravity="center"
+            android:nextFocusRight="@id/sort"
+            android:nextFocusLeft="@id/share"
+            android:nextFocusUp="@id/actor"
+            android:nextFocusDown="@id/flag"
+            android:singleLine="true"
+            android:text="@string/play_sort"
+            android:textColor="@color/white"
+            android:textSize="16sp"
+            android:visibility="gone"
+            app:drawableStartCompat="@drawable/ic_detail_sort"
+            tools:visibility="visible" />
 
     </androidx.appcompat.widget.LinearLayoutCompat>
 

@@ -73,6 +73,8 @@
     <string name="play_invert">反轉</string>
     <string name="play_across">跨類</string>
     <string name="play_reverse">倒序</string>
+    <string name="play_asc">正序</string>
+    <string name="play_sort">排序</string>
     <string name="play_track_text">字幕</string>
     <string name="play_track_audio">音軌</string>
     <string name="play_track_video">視軌</string>
@@ -676,6 +678,9 @@
     <!-- Update -->
     <string name="update_version">發現新版本 <xliff:g name="name">%s</xliff:g></string>
     <string name="update_check">正在檢查更新…</string>
+    <string name="update_download">正在下載安裝包</string>
+    <string name="update_download_desc">正在下載安裝包，進度顯示在按鈕上，下載完成後自動彈出更新提示</string>
+    <string name="update_download_fail">安裝包下載失敗，檢查網絡後再點一次版本號</string>
     <string name="update_confirm">更新</string>
     <string name="update_reinstall">重新安裝</string>
     <string name="setting_reinstall_hint">重裝當前版本</string>

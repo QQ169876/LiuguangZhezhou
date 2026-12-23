@@ -194,21 +194,21 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         boolean voice = "voice".equals(m.kind);
         boolean unplayedVoice = voice && ChatConfig.isVoiceUnplayed(m.channel, m.id);
         bindTime(h, pos);
-        applyAlign(h, mine, bubbleColor(m.kind, text, mine, unplayedVoice), voice);
+        applyAlign(h, mine, ChatStyle.bubble(m.kind, text, mine, unplayedVoice), voice);
         // 真正出声的语音才亮边（用 playingId 的真实播放态，别在下载/解密中就亮）
         // 手机端没有 TV 焦点高亮，靠这个一眼分清当前条
         if (voice && m.id != null && m.id.equals(com.fongmi.android.tv.chat.ChatVoicePlayer.get().playingId())) {
             android.graphics.drawable.Drawable d = h.bubble.getBackground();
             if (d instanceof GradientDrawable) {
                 float density = h.itemView.getResources().getDisplayMetrics().density;
-                ((GradientDrawable) d).setStroke(Math.max(2, (int) (2 * density)), 0xFFBFE8FF);
+                ((GradientDrawable) d).setStroke(Math.max(2, (int) (2 * density)), ChatStyle.playingStroke());
             }
         }
         // 昵称独立一行，气泡里只放消息正文（马先生 2026-12-02）
         h.nick.setText(nickOf(text, mine));
         // 12-16 管理员群发：服务端发的消息 payload.dev="admin"，昵称「管理员」标红。
         // 复用 ViewHolder 必须显式恢复默认色，否则红色会串到其它条目。
-        h.nick.setTextColor(isAdminMessage(text) ? 0xFFFF4444 : 0xFF9AA0A6);
+        h.nick.setTextColor(isAdminMessage(text) ? ChatStyle.adminColor() : ChatStyle.nickColor());
         String display;
         if ("share".equals(m.kind)) {
             try {
@@ -268,7 +268,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         if (com.fongmi.android.tv.utils.Util.isLeanback()) {
             // TV 需要焦点高亮，但常态必须是透明：以前用 selector_chat_focus 给每条消息
             // 套了个黑色圆角卡片，把气泡的左右位置与颜色差异全包在同款框里，看着跟手机版不一样。
-            h.itemView.setBackgroundResource(R.drawable.selector_chat_item_focus);
+            h.itemView.setBackground(ChatStyle.tvItemFocusDrawable());
             h.itemView.setFocusable(true);
         }
         h.itemView.setOnClickListener(v -> {
@@ -287,6 +287,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         ChatMessage m = items.get(pos);
         boolean show = shouldShowTime(pos);
         h.time.setVisibility(show ? View.VISIBLE : View.GONE);
+        h.time.setTextColor(ChatStyle.timeColor());
         if (show) h.time.setText(formatTime(m.ts));
     }
 
@@ -361,7 +362,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         }
     }
 
-    private static void applyAlign(VH h, boolean mine, int color, boolean voice) {
+    private static void applyAlign(VH h, boolean mine, ChatStyle.Bubble b, boolean voice) {
         // 昵称行与气泡同侧对齐：自己发的靠右，别人靠左
         h.nick.setGravity(mine ? Gravity.END : Gravity.START);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) h.bubble.getLayoutParams();
@@ -369,13 +370,19 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         h.bubble.setLayoutParams(lp);
         float density = h.itemView.getResources().getDisplayMetrics().density;
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        // 自己发的再加一圈同色系细描边：颜色之外多一重轮廓差异，不引入新色相
-        if (mine) bg.setStroke(Math.max(1, (int) density), lighten(color, 55));
-        // 语音做成胶囊形圆角条（微信式），其余消息保持普通圆角
-        bg.setCornerRadius((voice ? 22 : 12) * density);
+        bg.setColor(b.fill);
+        bg.setStroke(Math.max(1, (int) (b.strokeWidthDp * density)), b.stroke);
+        // 语音做成胶囊形圆角条（微信式），其余消息按当前风格的圆角
+        bg.setCornerRadius((voice ? 22 : b.cornerDp) * density);
         h.bubble.setBackground(bg);
-        h.text.setTextColor(Color.WHITE);
+        h.text.setTextColor(b.textColor);
+        // 清爽亮色风格显示左侧类型色小色条，其余风格隐藏
+        if (b.barColor != 0) {
+            h.typeBar.setVisibility(View.VISIBLE);
+            h.typeBar.setBackgroundColor(b.barColor);
+        } else {
+            h.typeBar.setVisibility(View.GONE);
+        }
         // ViewHolder 复用：先清掉上一条语音留下的喇叭图标与最小宽度，避免串到文字/分享消息上
         h.text.setCompoundDrawables(null, null, null, null);
         h.bubble.setMinimumWidth(0);
@@ -391,7 +398,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
                 h.itemView.getContext(), R.drawable.ic_chat_voice_bubble);
         if (icon == null) return;
         icon = icon.mutate();
-        icon.setColorFilter(Color.WHITE, android.graphics.PorterDuff.Mode.SRC_ATOP);
+        icon.setColorFilter(ChatStyle.bubbleIconColor(), android.graphics.PorterDuff.Mode.SRC_ATOP);
         icon.setAlpha(unplayed ? 255 : 180);
         float density = h.itemView.getResources().getDisplayMetrics().density;
         int s = (int) (18 * density);
@@ -425,7 +432,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     }
 
     /** 登录态附件用 kind=file + payload 标记认（服务端 kind 白名单不收新类型） */
-    private static boolean isCookieShare(String plain) {
+    static boolean isCookieShare(String plain) {
         try {
             return new org.json.JSONObject(plain).optInt(com.fongmi.android.tv.share.CookieShare.FLAG, 0) == 1;
         } catch (Exception ignored) {
@@ -433,39 +440,10 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         }
     }
 
-    /**
-     * 气泡颜色按消息类型区分（马先生 2026-12-02）：左右位置仍表示归属，颜色主要表示类型，
-     * 方便在列表里一眼找到「分享配置 / 分享影视 / 分享剧集 / 语音 / 附件」。
-     * 语音再叠一层「已听 / 未播」状态（马先生 2026-12-04）：已听完沿用原来的深蓝，
-     * 没播过的用同色系亮一档的蓝，显眼但不引入新色相，不会和紫 / 橙 / 青 / 玫红那几组撞色，
-     * TV 大屏上靠明度差也一眼分得清。
-     * 归属区分（马先生 2026-12-14）：在原有「按类型着色 + 左右分栏」的基础上，
-     * 自己发的用同色系提亮一档（不照搬微信绿色、不引入新色相），别人发的用原色。
-     * 提亮幅度从 26 提到 40 —— 原来那 10% 明度差在电视上几乎看不出来；
-     * 40 各类型都仍留在自己的色系内，也不会把「语音未播」顶成发白。
-     * 颜色之外，applyAlign 再给自己发的气泡加一圈细描边，色弱 / 远距离也分得清。
-     */
-    private static int bubbleColor(String kind, String plain, boolean mine, boolean unplayed) {
-        int base;
-        if ("setting".equals(kind) || isCookieShare(plain)) {
-            base = Color.parseColor("#FF6B4A8A");           // 紫：分享配置 / 登录态
-        } else if ("share".equals(kind)) {
-            base = isSeriesShare(plain)
-                    ? Color.parseColor("#FF2B7A78")          // 青：分享剧集
-                    : Color.parseColor("#FF8A5A2B");         // 橙：分享影视
-        } else if ("voice".equals(kind)) {
-            base = Color.parseColor(unplayed ? "#FF3A8FD0"   // 亮蓝：没播过的语音
-                    : "#FF2F5D8A");                          // 深蓝：已听完的语音（沿用原色）
-        } else if ("file".equals(kind)) {
-            base = Color.parseColor("#FF8A3F52");           // 玫红：图片/视频/附件
-        } else {
-            base = Color.parseColor("#FF3A4049");           // 深灰：普通文字
-        }
-        return mine ? lighten(base, 40) : base;
-    }
+    /** 气泡外观已统一由 ChatStyle.bubble() 按「当前风格 + 消息类型 + 归属 + 语音已听状态」给出 */
 
     /** 剧集 vs 影视：分享 payload 带 type 优先；旧消息没带就按片名里的季/集/全集等特征认 */
-    private static boolean isSeriesShare(String plain) {
+    static boolean isSeriesShare(String plain) {
         try {
             org.json.JSONObject j = new org.json.JSONObject(plain);
             String type = j.optString("type", "");
@@ -479,12 +457,6 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
         } catch (Exception e) {
             return false;
         }
-    }
-
-    private static int lighten(int color, int delta) {
-        return Color.rgb(Math.min(255, Color.red(color) + delta),
-                Math.min(255, Color.green(color) + delta),
-                Math.min(255, Color.blue(color) + delta));
     }
 
     /**
@@ -582,6 +554,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
     static class VH extends RecyclerView.ViewHolder {
         final TextView time;
         final TextView nick;
+        final View typeBar;
         final LinearLayout bubble;
         final TextView text;
         final FrameLayout media;
@@ -592,6 +565,7 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
             super(v);
             time = v.findViewById(R.id.chatTime);
             nick = v.findViewById(R.id.chatNick);
+            typeBar = v.findViewById(R.id.chatTypeBar);
             bubble = v.findViewById(R.id.chatBubble);
             text = v.findViewById(R.id.chatText);
             media = v.findViewById(R.id.chatMedia);

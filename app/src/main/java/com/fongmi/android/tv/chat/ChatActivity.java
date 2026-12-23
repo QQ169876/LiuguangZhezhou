@@ -77,6 +77,10 @@ public class ChatActivity extends AppCompatActivity {
 
     private RecyclerView list;
     private ChatAdapter adapter;
+    /** 界面风格相关引用：只用于换皮，不参与任何点击与焦点链逻辑 */
+    private LinearLayout rootView;
+    private final List<ImageButton> styleIcons = new ArrayList<>();
+    private String appliedStyle;
     private TextView channelView;
     private EditText input;
     private String channel;
@@ -240,6 +244,8 @@ public class ChatActivity extends AppCompatActivity {
         super.onResume();
         // 蓝牙耳机可能进页面后才连上：回前台时重新判一次麦克风，顺手把语音图标放出来
         if (tvVoiceBtn != null) tvVoiceBtn.setVisibility(ChatMic.available() ? View.VISIBLE : View.GONE);
+        // 从交流设置页改了风格、或系统暗 / 亮配色切换回到本页时即时换肤
+        applyStyle();
         onEnterForeground();
     }
 
@@ -320,6 +326,13 @@ public class ChatActivity extends AppCompatActivity {
         return super.dispatchKeyEvent(event);
     }
 
+    /** 系统暗 / 亮配色实时切换时即时换肤（仅当 Activity 未因 uiMode 重建时走到这里） */
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyStyle();
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -348,6 +361,7 @@ public class ChatActivity extends AppCompatActivity {
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(tv ? 24 : 12);
         root.setPadding(pad, pad, pad, pad);
+        rootView = root;
         setContentView(root);
 
         // 手机端透明状态栏：顶栏「更多/管理」会被状态栏盖住，按系统栏 inset 把整体内容下移
@@ -486,6 +500,7 @@ public class ChatActivity extends AppCompatActivity {
             switchBtn.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
             switchBtn.setContentDescription("切换到语音");
             switchBtn.setOnClickListener(v -> toggleVoiceMode());
+            styleIcons.add(switchBtn);
             bottom.addView(switchBtn);
         }
 
@@ -550,6 +565,7 @@ public class ChatActivity extends AppCompatActivity {
         // TV 端没有手机那套「语音/文字」切换键，applyVoiceMode() 会强制回落到文字模式，也不会读写这个键。
         voiceMode = !tv && ChatConfig.inputVoiceMode();
         applyVoiceMode();
+        applyStyle();
     }
 
     /** 手机端底栏小图标按钮：与左侧语音切换键同款（40dp 方形、6dp padding、FIT_CENTER） */
@@ -562,7 +578,35 @@ public class ChatActivity extends AppCompatActivity {
         int sz = dp(40);
         b.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
         b.setContentDescription(desc);
+        styleIcons.add(b);
         return b;
+    }
+
+    /**
+     * 应用当前交流页风格（跟随系统配色 / 手动三选一），只改颜色、圆角与焦点描边，
+     * 控件数量、位置、点击与遥控器焦点链一概不动。风格未变时直接返回，零重绘。
+     */
+    private void applyStyle() {
+        String style = ChatStyle.current();
+        if (style.equals(appliedStyle)) return;
+        appliedStyle = style;
+        boolean tv = Util.isLeanback();
+        if (rootView != null) rootView.setBackground(ChatStyle.pageBackground());
+        if (channelView != null) {
+            channelView.setTextColor(ChatStyle.textPrimary());
+            if (tv) channelView.setBackground(ChatStyle.tvChannelFocusDrawable());
+        }
+        if (input != null) {
+            input.setTextColor(ChatStyle.textPrimary());
+            input.setHintTextColor(ChatStyle.hintColor());
+            input.setPadding(dp(12), dp(8), dp(12), dp(8));
+            input.setBackground(tv ? ChatStyle.tvFocusDrawable(true) : ChatStyle.inputBackground(false));
+        }
+        for (ImageButton b : styleIcons) {
+            b.setColorFilter(ChatStyle.iconFg());
+            b.setBackground(tv ? ChatStyle.tvFocusDrawable(false) : ChatStyle.iconBackground(false));
+        }
+        if (adapter != null) adapter.notifyDataSetChanged();
     }
 
     /**
