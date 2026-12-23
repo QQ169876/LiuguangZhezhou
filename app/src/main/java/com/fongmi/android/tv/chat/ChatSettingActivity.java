@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -65,6 +66,13 @@ public class ChatSettingActivity extends AppCompatActivity {
     private String pendingTone;
     /** 交流页界面风格：四选项按钮，默认跟随系统（暗色→暗色方案、亮色→明亮方案） */
     private Button styleBtn;
+    /** 新 UI 分类导航与分组容器：旧 UI 时恒为 null */
+    private LinearLayout navBar;
+    private LinearLayout cardsHost;
+    private final List<LinearLayout> sectionCards = new ArrayList<>();
+    private final List<TextView> navItems = new ArrayList<>();
+    private View[] cardScrolls;
+    private int activeSection;
     /** 「滋」间隔提示音音量：0~100，默认 50。选中即落盘并试听，改动即时生效 */
     private Button sepVolBtn;
     private int pendingSepVolume;
@@ -101,7 +109,16 @@ public class ChatSettingActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (!LowSpec.chat()) { finish(); return; }
-        setContentView(buildUI());
+        // 新 UI 与旧 UI 共用同一套控件、listener 与落盘逻辑，只是外层容器不同（马先生 2026-12-23）。
+        // 旧 UI 是兼容兜底：切回去后 buildUI 走原来的线性长列表，行为与旧版完全一致。
+        setContentView(ChatConfig.newSettingUI() ? buildNewUI() : buildUI());
+        applySettingTheme();
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applySettingTheme();
     }
 
     @Override
@@ -152,6 +169,228 @@ public class ChatSettingActivity extends AppCompatActivity {
         super.onPause();
     }
 
+    /**
+     * 新 UI（马先生 2026-12-23）：左侧分类导航 + 右侧分组卡片，三套主题配色。
+     * 关键：所有控件与 listener 仍由 buildUI() 逐项创建（一行逻辑不改），
+     * 这里只把已建好的 View 从线性列表里搬家到对应分组卡片，并按导航切换可见分组。
+     * 因此新旧 UI 的功能、即时落盘、TV 焦点链、锁屏联动完全同源，兼容问题可一键切回旧 UI。
+     */
+    private View buildNewUI() {
+        View old = buildUI();
+        boolean tv = Util.isLeanback();
+        int pad = dp(tv ? 24 : 16);
+        ChatStyle.SettingTheme th = ChatStyle.settingTheme();
+        ScrollView sc = (ScrollView) old;
+        LinearLayout src = (LinearLayout) sc.getChildAt(0);
+        // 记下各分组对应的控件段：以 addSection 的标题 TextView 为界切分
+        List<List<View>> groups = new ArrayList<>();
+        for (int i = 0; i < ChatStyle.SETTING_SECTIONS.length; i++) groups.add(new ArrayList<>());
+        int group = -1;
+        List<View> ordered = new ArrayList<>();
+        for (int i = 0; i < src.getChildCount(); i++) ordered.add(src.getChildAt(i));
+        src.removeAllViews();
+        for (View v : ordered) {
+            if (v instanceof TextView && isSectionTitle(v)) {
+                String text = ((TextView) v).getText().toString();
+                group = sectionOf(text);
+                continue; // 分组卡片自己有标题，原小节标题不再单独显示
+            }
+            // buildUI() 里 setupTvFocus() 已按旧线性顺序给控件设过上下链；
+            // 搬到分组后必须清干净，否则隐藏分组会残留旧链，遥控器拨过去像卡住。
+            clearFocusChain(v);
+            if (group >= 0) groups.get(group).add(v);
+        }
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.HORIZONTAL);
+        outer.setBackgroundColor(th.board);
+        outer.setLayoutParams(new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // 左侧分类导航
+        navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.VERTICAL);
+        navBar.setBackgroundColor(th.nav);
+        navBar.setPadding(dp(12), pad, dp(12), pad);
+        navBar.setLayoutParams(new LinearLayout.LayoutParams(dp(tv ? 200 : 150), ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView navTitle = new TextView(this);
+        navTitle.setText("交流设置");
+        navTitle.setTextColor(th.pri);
+        navTitle.setTextSize(tv ? 18 : 15);
+        navBar.addView(navTitle);
+        TextView navTip = new TextView(this);
+        navTip.setText("按功能分组");
+        navTip.setTextColor(th.muted);
+        navTip.setTextSize(tv ? 12 : 10);
+        navTip.setPadding(0, 0, 0, dp(12));
+        navBar.addView(navTip);
+        for (int i = 0; i < ChatStyle.SETTING_SECTIONS.length; i++) {
+            TextView item = new TextView(this);
+            item.setText(ChatStyle.SETTING_SECTIONS[i]);
+            item.setTextSize(tv ? 15 : 12);
+            item.setPadding(dp(10), dp(9), dp(10), dp(9));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(th.radius);
+            item.setBackground(bg);
+            final int idx = i;
+            item.setOnClickListener(v -> showSection(idx));
+            item.setFocusable(true);
+            item.setFocusableInTouchMode(true);
+            focusables.add(item);
+            navItems.add(item);
+            navBar.addView(item, new LinearLayout.LayoutParams(-1, -2));
+        }
+        outer.addView(navBar);
+        // 右侧分组卡片，每组建一张卡片并套独立 ScrollView 便于切换
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setPadding(dp(14), pad, pad, pad);
+        right.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        TextView heading = new TextView(this);
+        heading.setText("交流设置 · 体验优化");
+        heading.setTextColor(th.pri);
+        heading.setTextSize(tv ? 18 : 15);
+        heading.setPadding(0, 0, 0, dp(10));
+        right.addView(heading);
+        cardsHost = right;
+        cardScrolls = new View[groups.size()];
+        for (int i = 0; i < groups.size(); i++) {
+            ScrollView box = new ScrollView(this);
+            box.setFillViewport(true);
+            box.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(12), dp(12), dp(12));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(th.card);
+            bg.setCornerRadius(th.radius);
+            bg.setStroke(Math.max(1, dp(1)), th.stroke);
+            card.setBackground(bg);
+            for (int j = 0; j < groups.get(i).size(); j++) {
+                View v = groups.get(i).get(j);
+                card.addView(v);
+            }
+            box.addView(card, new ScrollView.LayoutParams(-1, -2));
+            sectionCards.add(card);
+            cardScrolls[i] = box;
+            right.addView(box);
+        }
+        // 页面底色 / 导航配色随主题在 applySettingTheme() 里统一刷新
+        showSection(0);
+        if (!tv) applyInsets(outer, pad);
+        if (tv) setupTvFocus();
+        return outer;
+    }
+
+    /** 递归清掉 buildUI() 阶段留下的旧焦点链，交给 rebuildNewTvFocus() 按可见分组重建 */
+    private void clearFocusChain(View v) {
+        v.setNextFocusUpId(View.NO_ID);
+        v.setNextFocusDownId(View.NO_ID);
+        v.setNextFocusLeftId(View.NO_ID);
+        v.setNextFocusRightId(View.NO_ID);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) clearFocusChain(g.getChildAt(i));
+        }
+    }
+
+    /** addSection 生成的标题 TextView 用特定颜色标记，便于搬家时识别分组边界 */
+    private boolean isSectionTitle(View v) {
+        if (!(v instanceof TextView)) return false;
+        return ((TextView) v).getCurrentTextColor() == 0xFF7FB2FF;
+    }
+
+    /** 旧代码里的小节名 → 新 UI 的六个分类 */
+    private int sectionOf(String text) {
+        if (text.contains("服务器") || text.contains("昵称") || text.contains("频道")) return 0;
+        if (text.contains("界面风格")) return 1;
+        if (text.contains("通知") || text.contains("浮层")) return 2;
+        if (text.contains("自动播放语音") || text.contains("语音消息音量")) return 3;
+        if (text.contains("锁屏") || text.contains("后台与开机")) return 4;
+        return 5; // 未读提醒 / 本机缓存
+    }
+
+    private void showSection(int idx) {
+        activeSection = idx;
+        if (cardScrolls == null) return;
+        for (int i = 0; i < cardScrolls.length; i++) cardScrolls[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+        applySettingTheme();
+        if (Util.isLeanback()) rebuildNewTvFocus(); // 分组换了，焦点链必须跟着换，别留在隐藏分组里
+    }
+
+    /** 新 UI 的主题换肤：导航选中态、卡片底、文字与控件配色，一次刷完；旧 UI 直接返回 */
+    private void applySettingTheme() {
+        if (navBar == null) return;
+        ChatStyle.SettingTheme th = ChatStyle.settingTheme();
+        navBar.setBackgroundColor(th.nav);
+        View root = navBar.getRootView();
+        for (int i = 0; i < navItems.size(); i++) {
+            TextView item = navItems.get(i);
+            boolean sel = i == activeSection;
+            android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+            GradientDrawable on = new GradientDrawable();
+            on.setColor(th.navSel);
+            on.setCornerRadius(th.radius);
+            on.setStroke(Math.max(2, dp(2)), th.accent);
+            GradientDrawable off = new GradientDrawable();
+            off.setColor(sel ? th.navSel : th.card);
+            off.setCornerRadius(th.radius);
+            sld.addState(new int[]{android.R.attr.state_focused}, on);
+            sld.addState(new int[]{android.R.attr.state_pressed}, on);
+            sld.addState(new int[]{}, off);
+            item.setBackground(sld);
+            item.setTextColor(sel ? th.accent : th.pri);
+        }
+        for (LinearLayout card : sectionCards) {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(th.card);
+            bg.setCornerRadius(th.radius);
+            bg.setStroke(Math.max(1, dp(1)), th.stroke);
+            card.setBackground(bg);
+            applyThemeToChildren(card, th);
+        }
+    }
+
+    /** 递归把主题色刷到卡片内原有控件：TextView 文字、EditText 输入框、Button / CheckBox 底色 */
+    private void applyThemeToChildren(View v, ChatStyle.SettingTheme th) {
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) applyThemeToChildren(g.getChildAt(i), th);
+            return;
+        }
+        if (v instanceof EditText) {
+            EditText e = (EditText) v;
+            e.setTextColor(th.pri);
+            e.setHintTextColor(th.hint);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(th.input);
+            bg.setCornerRadius(th.radius);
+            bg.setStroke(Math.max(1, dp(1)), th.stroke);
+            e.setBackground(bg);
+        } else if (v instanceof CheckBox) {
+            ((CheckBox) v).setTextColor(th.pri);
+        } else if (v instanceof Button) {
+            Button b = (Button) v;
+            // TV 遥控器需要看得见的焦点态：常态底色 + 聚焦时主题色描边，用 StateListDrawable 一起给
+            android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+            GradientDrawable on = new GradientDrawable();
+            on.setColor(th.navSel);
+            on.setCornerRadius(th.radius);
+            on.setStroke(Math.max(2, dp(2)), th.accent);
+            GradientDrawable off = new GradientDrawable();
+            off.setColor(th.cardAlt);
+            off.setCornerRadius(th.radius);
+            sld.addState(new int[]{android.R.attr.state_focused}, on);
+            sld.addState(new int[]{android.R.attr.state_pressed}, on);
+            sld.addState(new int[]{}, off);
+            b.setBackground(sld);
+            b.setTextColor(th.accent);
+        } else if (v instanceof TextView) {
+            TextView t = (TextView) v;
+            int c = t.getCurrentTextColor();
+            // 权限说明（暖黄）与危险项（红）保留原语义色，其余按主/次文字归位
+            if (c == 0xFFFFD54F || c == 0xFFFF4444) return;
+            t.setTextColor(c == 0xFF888888 || c == 0xFFAAAAAA ? th.muted : th.pri);
+        }
+    }
+
     private View buildUI() {
         boolean tv = Util.isLeanback();
         int pad = dp(tv ? 24 : 16);
@@ -195,6 +434,9 @@ public class ChatSettingActivity extends AppCompatActivity {
         // 马先生 2026-12-23：一个按钮给四个选项，点选即执行，不要任何说明与提示。
         // 默认「跟随系统」（暗色→暗色方案、亮色→明亮方案），粉色方案只能手动选。
         styleBtn = addButton(root, styleLabel(), v -> chooseStyle());
+        // 新 / 旧 UI 风格开关（马先生 2026-12-23）：默认新 UI，兼容有问题可切回旧线性列表。
+        // 放在「界面风格」组里，两端都有；切完重建当前页面，落盘即时生效。
+        addButton(root, uiStyleLabel(), v -> chooseUIStyle());
 
         addSection(root, "昵称设置");
         nickEdit = addField(root, "昵称", ChatConfig.nick(), "用于消息显示的昵称");
@@ -675,6 +917,7 @@ public class ChatSettingActivity extends AppCompatActivity {
 
     /** 焦点链只串「当前可聚焦」的项；置灰的例外开关从链里摘掉，重新启用后自动回到原位置 */
     private void rebuildTvFocus() {
+        if (navBar != null) { rebuildNewTvFocus(); return; }
         List<View> chain = new ArrayList<>();
         for (View v : focusables) if (v.isFocusable()) chain.add(v);
         int n = chain.size();
@@ -683,6 +926,43 @@ public class ChatSettingActivity extends AppCompatActivity {
             View v = chain.get(i);
             v.setNextFocusUpId(chain.get(i > 0 ? i - 1 : n - 1).getId());
             v.setNextFocusDownId(chain.get((i + 1) % n).getId());
+        }
+    }
+
+    /**
+     * 新 UI 的 TV 遥控器焦点（马先生 2026-12-23 特别关照）：
+     * 只把「左侧导航项 + 当前可见分组里的可聚焦控件」串成一条上下闭环，
+     * 隐藏分组里的控件绝不进链（否则遥控器会拨到看不见的地方，像卡住）。
+     * 左右键：内容区按左回到导航，导航按右进内容区第一个控件。
+     */
+    private void rebuildNewTvFocus() {
+        List<View> chain = new ArrayList<>();
+        for (TextView nav : navItems) chain.add(nav);
+        if (activeSection >= 0 && activeSection < sectionCards.size()) {
+            collectFocusable(sectionCards.get(activeSection), chain);
+        }
+        int n = chain.size();
+        if (n == 0) return;
+        for (int i = 0; i < n; i++) {
+            View v = chain.get(i);
+            v.setFocusable(true);
+            v.setFocusableInTouchMode(true);
+            v.setNextFocusUpId(chain.get(i > 0 ? i - 1 : n - 1).getId());
+            v.setNextFocusDownId(chain.get((i + 1) % n).getId());
+        }
+        int navCount = navItems.size();
+        if (n > navCount) {
+            for (TextView nav : navItems) nav.setNextFocusRightId(chain.get(navCount).getId());
+            for (int i = navCount; i < n; i++) chain.get(i).setNextFocusLeftId(navItems.get(0).getId());
+        }
+    }
+
+    private void collectFocusable(View v, List<View> out) {
+        if (v.getVisibility() != View.VISIBLE) return;
+        if (v.isFocusable() && !(v instanceof ViewGroup)) { out.add(v); return; }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectFocusable(g.getChildAt(i), out);
         }
     }
 
@@ -700,6 +980,7 @@ public class ChatSettingActivity extends AppCompatActivity {
 
     /** TV 遥控器：把全部输入项串成一条上下闭环的焦点链（去掉保存按钮后链尾回到链首） */
     private void setupTvFocus() {
+        if (navBar != null) { rebuildNewTvFocus(); navItems.get(0).post(() -> navItems.get(0).requestFocus()); return; }
         for (View v : focusables) {
             v.setFocusable(true);
             v.setFocusableInTouchMode(true);
@@ -802,6 +1083,23 @@ public class ChatSettingActivity extends AppCompatActivity {
         if (ChatStyle.STYLE_PINK.equals(s)) return "界面风格：粉色方案";
         if (ChatStyle.STYLE_LIGHT.equals(s)) return "界面风格：明亮方案";
         return "界面风格：暗色方案";
+    }
+
+    private String uiStyleLabel() {
+        return "设置页 UI 风格：" + (ChatConfig.newSettingUI() ? "新 UI（分类导航）" : "旧 UI（线性列表）") + "（点击切换）";
+    }
+
+    /** 新 / 旧 UI 两选项直接点选执行，选中即落盘并重建页面（无多余提示） */
+    private void chooseUIStyle() {
+        String[] labels = {"新 UI 风格（默认）", "旧 UI 风格（兼容现有方案）"};
+        new AlertDialog.Builder(this)
+                .setItems(labels, (d, which) -> {
+                    boolean wantNew = which == 0;
+                    if (wantNew == ChatConfig.newSettingUI()) return;
+                    ChatConfig.newSettingUI(wantNew);
+                    recreate();
+                })
+                .show();
     }
 
     /**

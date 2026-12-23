@@ -121,6 +121,8 @@ public class ChatConfig {
     private static final String KEY_STYLE = "chat_style";
     /** 是否跟随系统配色（默认开）：暗色→流光青蓝、亮色→清爽亮色；手动选风格时自动关闭 */
     private static final String KEY_STYLE_FOLLOW = "chat_style_follow";
+    /** 交流设置页 UI 风格：true=新 UI（分类导航 + 分组卡片 + 主题配色，默认），false=旧 UI（原线性长列表） */
+    private static final String KEY_UI_NEW = "chat_ui_new";
     private static final int MAX_VOICE_UNPLAYED = 500;
     private static final LinkedHashSet<String> VOICE_UNPLAYED = new LinkedHashSet<>();
     private static boolean voiceUnplayedLoaded;
@@ -444,6 +446,19 @@ public class ChatConfig {
         Prefers.put(KEY_STYLE_FOLLOW, false);
     }
 
+    /**
+     * 交流设置页是否用新 UI（马先生 2026-12-23 定，默认新）：
+     * 新 UI = 分类导航 + 分组卡片 + 三套主题配色；旧 UI = 原来的线性长列表。
+     * 新 UI 若有兼容问题，用户可手动切回旧方案兜底。本机视觉偏好，不参与同步（isLocalOnlyKey ⑱）。
+     */
+    public static boolean newSettingUI() {
+        return Prefers.getBoolean(KEY_UI_NEW, true);
+    }
+
+    public static void newSettingUI(boolean value) {
+        Prefers.put(KEY_UI_NEW, value);
+    }
+
     /** 当前实际生效的交流页风格 */
     public static String style() {
         if (followSystem()) return ChatStyle.systemLight() ? ChatStyle.STYLE_LIGHT : ChatStyle.STYLE_AURORA;
@@ -717,6 +732,7 @@ public class ChatConfig {
      * ⑯ chat_style 交流界面风格：每台设备各自的视觉偏好（且是否跟随系统配色由本机系统决定），
      *    同步过去等于把手机 / 电视的配色硬套到另一台。
      * ⑰ chat_style_follow 跟随系统配色开关：依赖本机系统暗 / 亮模式，同样不参与跨设备同步。
+     * ⑱ chat_ui_new 设置页新 / 旧 UI 开关：兼容兜底用，每台设备各自决定，绝不跨设备传播。
      * WebDavData.localOnly、Push.prefers、Backup.restore 据此排除。
      */
     public static boolean isLocalOnlyKey(String key) {
@@ -727,7 +743,7 @@ public class ChatConfig {
                 || KEY_LOCK_UNREAD.equals(key) || KEY_MEDIA_CARD.equals(key)
                 || KEY_SERVER_MIGRATED.equals(key) || KEY_SERVER_INDEX.equals(key)
                 || KEY_SEP_VOLUME.equals(key) || KEY_VOICE_GAIN.equals(key) || KEY_VOICE_UNPLAYED.equals(key)
-                || KEY_STYLE.equals(key) || KEY_STYLE_FOLLOW.equals(key);
+                || KEY_STYLE.equals(key) || KEY_STYLE_FOLLOW.equals(key) || KEY_UI_NEW.equals(key);
     }
 
     /**

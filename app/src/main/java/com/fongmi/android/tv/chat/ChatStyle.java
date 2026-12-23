@@ -64,6 +64,51 @@ public final class ChatStyle {
         return LABELS[1];
     }
 
+    /** 交流设置页（新 UI）专用配色：按当前主题返回一套完整 token，旧 UI 一律不用 */
+    public static final class SettingTheme {
+        final int board, nav, navSel, card, cardAlt, stroke, pri, muted, accent, accentTx, input, hint, chip, chipTx, off, danger;
+        final int radius;
+        SettingTheme(int board, int nav, int navSel, int card, int cardAlt, int stroke, int pri,
+                     int muted, int accent, int accentTx, int input, int hint, int chip, int chipTx,
+                     int off, int danger, int radius) {
+            this.board = board; this.nav = nav; this.navSel = navSel; this.card = card;
+            this.cardAlt = cardAlt; this.stroke = stroke; this.pri = pri; this.muted = muted;
+            this.accent = accent; this.accentTx = accentTx; this.input = input; this.hint = hint;
+            this.chip = chip; this.chipTx = chipTx; this.off = off; this.danger = danger;
+            this.radius = radius;
+        }
+    }
+
+    /** 设置页新 UI 的六组分类导航，与 Ardot 设计稿一致；旧 UI 不用 */
+    public static final String[] SETTING_SECTIONS = {
+            "基础设置", "界面风格", "消息通知", "语音播放", "锁屏与后台", "未读与缓存"
+    };
+
+    public static SettingTheme settingTheme() {
+        String s = current();
+        if (STYLE_PINK.equals(s)) return new SettingTheme(
+                Color.parseColor("#FFFFF0F6"), Color.parseColor("#FFFFFFFF"), Color.parseColor("#FFFFE3EF"),
+                Color.parseColor("#FFFFFFFF"), Color.parseColor("#FFFFF6FA"), Color.parseColor("#FFF2C9DB"),
+                Color.parseColor("#FF5C3548"), Color.parseColor("#FFB07C96"), Color.parseColor("#FFFF7FB0"),
+                Color.parseColor("#FFFFFFFF"), Color.parseColor("#FFFFFFFF"), Color.parseColor("#FFBD92A8"),
+                Color.parseColor("#FFFFF0F6"), Color.parseColor("#FFA96184"), Color.parseColor("#FFE8D3DE"),
+                Color.parseColor("#FFD9384C"), 16);
+        if (STYLE_LIGHT.equals(s)) return new SettingTheme(
+                Color.parseColor("#FFF2F6F9"), Color.parseColor("#FFFFFFFF"), Color.parseColor("#FFDCFCE7"),
+                Color.parseColor("#FFFFFFFF"), Color.parseColor("#FFF4F7F9"), Color.parseColor("#FFDCE5EC"),
+                Color.parseColor("#FF1E293B"), Color.parseColor("#FF7C8A99"), Color.parseColor("#FF10B981"),
+                Color.parseColor("#FFFFFFFF"), Color.parseColor("#FFF8FAFC"), Color.parseColor("#FF94A3B8"),
+                Color.parseColor("#FFFFFFFF"), Color.parseColor("#FF475569"), Color.parseColor("#FFCBD5E1"),
+                Color.parseColor("#FFD9384C"), 8);
+        return new SettingTheme(
+                Color.parseColor("#FF0C1622"), Color.parseColor("#FF102132"), Color.parseColor("#FF17394B"),
+                Color.parseColor("#FF15293B"), Color.parseColor("#FF1A3A4A"), Color.parseColor("#FF2E5A70"),
+                Color.parseColor("#FFEAF4F8"), Color.parseColor("#FF7E95A5"), Color.parseColor("#FF22D3EE"),
+                Color.parseColor("#FF08202B"), Color.parseColor("#FF16283A"), Color.parseColor("#FF7E95A5"),
+                Color.parseColor("#FF132434"), Color.parseColor("#FF9FD8E8"), Color.parseColor("#FF3A5567"),
+                Color.parseColor("#FFFF6B7A"), 18);
+    }
+
     /** 页面底色：B 用深蓝渐变模拟光晕，A/C 用纯色，均不依赖高版本特性 */
     public static Drawable pageBackground() {
         String s = current();
