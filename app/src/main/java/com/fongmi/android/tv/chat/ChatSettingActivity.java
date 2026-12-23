@@ -208,12 +208,19 @@ public class ChatSettingActivity extends AppCompatActivity {
             item.setText(ChatStyle.SETTING_SECTIONS[i]);
             item.setTextSize(tv ? 15 : 12);
             item.setPadding(dp(10), dp(9), dp(10), dp(9));
-            item.setFocusable(true);
-            item.setFocusableInTouchMode(true);
+            // 手机端不设 focusableInTouchMode：第一次点击只会被吃掉去抢焦点，得点两次才出内容。
+            // TV 端才需要可聚焦（遥控器靠焦点链走），并且焦点到哪一项就顺势切到哪一组。
+            item.setFocusable(tv);
+            item.setFocusableInTouchMode(tv);
             item.setId(View.generateViewId()); // TV 焦点链靠 getId() 串上下，导航项必须有 id
             final int idx = i;
             item.setOnClickListener(v -> showSection(idx));
-            focusables.add(item);
+            item.setOnFocusChangeListener((v, hasFocus) -> {
+                if (hasFocus && tv && activeSection != idx) v.post(() -> {
+                    if (activeSection != idx) showSection(idx);
+                });
+            });
+            if (tv) focusables.add(item);
             navItems.add(item);
             navBar.addView(item, new LinearLayout.LayoutParams(-1, -2));
         }
@@ -441,7 +448,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         // 马先生 2026-12-23：一个按钮给四个选项，点选即执行，不要任何说明与提示。
         // 默认「跟随系统」（暗色→暗色方案、亮色→明亮方案），粉色方案只能手动选。
         styleBtn = addButton(root, styleLabel(), v -> chooseStyle());
-        // 新 / 旧 UI 风格开关（马先生 2026-12-23）：默认新 UI，兼容有问题可切回旧线性列表。
+        // 新 / 旧 UI 风格开关（马先生 2026-12-23）：TV 默认新 UI、手机默认旧 UI，手动选择优先。
         // 放在「界面风格」组里，两端都有；切完重建当前页面，落盘即时生效。
         addButton(root, uiStyleLabel(), v -> chooseUIStyle());
 
@@ -948,10 +955,11 @@ public class ChatSettingActivity extends AppCompatActivity {
     }
 
     /**
-     * 新 UI 的 TV 遥控器焦点（马先生 2026-12-23 特别关照）：
-     * 只把「左侧导航项 + 当前可见分组里的可聚焦控件」串成一条上下闭环，
-     * 隐藏分组里的控件绝不进链（否则遥控器会拨到看不见的地方，像卡住）。
-     * 左右键：内容区按左回到导航，导航按右进内容区第一个控件。
+     * 新 UI 的 TV 遥控器焦点（马先生 2026-12-23 / 12-24 特别关照）：
+     * 左侧导航自己成一条上下闭环，右侧当前可见分组的控件自己成一条上下闭环，
+     * 互不串线——拨到最后一个导航项再往下回到第一个，不会莫名钻进右侧内容。
+     * 右键从导航进内容，左键从内容回当前选中的导航项；隐藏分组控件绝不进链。
+     * 配合导航项的 OnFocusChangeListener，焦点到哪一组就顺势显示哪一组，不用再按 OK。
      */
     private void rebuildNewTvFocus() {
         List<View> chain = new ArrayList<>();
@@ -959,19 +967,29 @@ public class ChatSettingActivity extends AppCompatActivity {
         if (activeSection >= 0 && activeSection < sectionCards.size()) {
             collectFocusable(sectionCards.get(activeSection), chain);
         }
+        int navCount = navItems.size();
         int n = chain.size();
         if (n == 0) return;
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < navCount; i++) {
             View v = chain.get(i);
             v.setFocusable(true);
             v.setFocusableInTouchMode(true);
-            v.setNextFocusUpId(chain.get(i > 0 ? i - 1 : n - 1).getId());
-            v.setNextFocusDownId(chain.get((i + 1) % n).getId());
+            v.setNextFocusUpId(chain.get(i > 0 ? i - 1 : navCount - 1).getId());
+            v.setNextFocusDownId(chain.get((i + 1) % navCount).getId());
+            if (n > navCount) v.setNextFocusRightId(chain.get(navCount).getId());
         }
-        int navCount = navItems.size();
         if (n > navCount) {
-            for (TextView nav : navItems) nav.setNextFocusRightId(chain.get(navCount).getId());
-            for (int i = navCount; i < n; i++) chain.get(i).setNextFocusLeftId(navItems.get(0).getId());
+            int m = n - navCount;
+            for (int i = navCount; i < n; i++) {
+                View v = chain.get(i);
+                int k = i - navCount;
+                v.setFocusable(true);
+                v.setFocusableInTouchMode(true);
+                v.setNextFocusUpId(chain.get(navCount + (k > 0 ? k - 1 : m - 1)).getId());
+                v.setNextFocusDownId(chain.get(navCount + (k + 1) % m).getId());
+                if (activeSection >= 0 && activeSection < navItems.size())
+                    v.setNextFocusLeftId(navItems.get(activeSection).getId());
+            }
         }
     }
 
@@ -1109,7 +1127,9 @@ public class ChatSettingActivity extends AppCompatActivity {
 
     /** 新 / 旧 UI 两选项直接点选执行，选中即落盘并重建页面（无多余提示） */
     private void chooseUIStyle() {
-        String[] labels = {"新 UI 风格（默认）", "旧 UI 风格（兼容现有方案）"};
+        String[] labels = ChatConfig.defaultNewSettingUI()
+                ? new String[]{"新 UI 风格（分类导航，本端默认）", "旧 UI 风格（线性列表）"}
+                : new String[]{"新 UI 风格（分类导航）", "旧 UI 风格（线性列表，本端默认）"};
         new AlertDialog.Builder(this)
                 .setItems(labels, (d, which) -> {
                     boolean wantNew = which == 0;

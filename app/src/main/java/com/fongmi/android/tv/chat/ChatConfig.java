@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.chat;
 
+import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.utils.Prefers;
 
 import org.json.JSONArray;
@@ -447,12 +448,19 @@ public class ChatConfig {
     }
 
     /**
-     * 交流设置页是否用新 UI（马先生 2026-12-23 定，默认新）：
+     * 交流设置页是否用新 UI（马先生 2026-12-23 定；12-24 改默认值按端区分）：
      * 新 UI = 分类导航 + 分组卡片 + 三套主题配色；旧 UI = 原来的线性长列表。
-     * 新 UI 若有兼容问题，用户可手动切回旧方案兜底。本机视觉偏好，不参与同步（isLocalOnlyKey ⑱）。
+     * 手机竖屏再横插一条左侧导航会把右侧内容挤得显示不全，所以手机默认旧 UI；
+     * TV 横屏空间足、遥控器也更适合左右分栏，默认新 UI。用户手动选择始终优先。
+     * 本机视觉偏好，不参与同步（isLocalOnlyKey ⑱）。
      */
     public static boolean newSettingUI() {
-        return Prefers.getBoolean(KEY_UI_NEW, true);
+        return Prefers.getBoolean(KEY_UI_NEW, defaultNewSettingUI());
+    }
+
+    /** 该端出厂默认：TV 用新 UI，手机用旧 UI；没手动选过时才生效 */
+    public static boolean defaultNewSettingUI() {
+        return Util.isLeanback();
     }
 
     public static void newSettingUI(boolean value) {
