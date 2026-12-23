@@ -210,6 +210,7 @@ public class ChatSettingActivity extends AppCompatActivity {
             item.setPadding(dp(10), dp(9), dp(10), dp(9));
             item.setFocusable(true);
             item.setFocusableInTouchMode(true);
+            item.setId(View.generateViewId()); // TV 焦点链靠 getId() 串上下，导航项必须有 id
             final int idx = i;
             item.setOnClickListener(v -> showSection(idx));
             focusables.add(item);
@@ -221,7 +222,9 @@ public class ChatSettingActivity extends AppCompatActivity {
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         right.setPadding(dp(14), pad, pad, pad);
-        right.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int navW = dp(tv ? 200 : 150);
+        right.setLayoutParams(new LinearLayout.LayoutParams(Math.max(dp(240), screenW - navW), ViewGroup.LayoutParams.MATCH_PARENT));
         TextView heading = new TextView(this);
         heading.setText("交流设置 · 体验优化");
         heading.setTextColor(th.pri);
@@ -233,7 +236,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         for (int i = 0; i < cardScrolls.length; i++) {
             ScrollView box = new ScrollView(this);
             box.setFillViewport(true);
-            box.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
+            box.setLayoutParams(new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.MATCH_PARENT));
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -252,15 +255,34 @@ public class ChatSettingActivity extends AppCompatActivity {
         buildUI(); // 内部 addSection/addCheck/addButton/... 会写进 buildCard
         buildingNewUI = false;
         buildCard = null;
+        // 手机端专属的「锁屏与后台」在 TV 端没有控件：给个占位说明并把导航项置灰，
+        // 免得遥控器拨到这一组时右侧一片空白，看着又像没内容。
+        for (int i = 0; i < sectionCards.size(); i++) {
+            if (sectionCards.get(i).getChildCount() > 0) continue;
+            TextView empty = new TextView(this);
+            empty.setText("该分类在本端暂无设置项");
+            empty.setTextColor(0xFF888888);
+            empty.setTextSize(tv ? 16 : 13);
+            sectionCards.get(i).addView(empty);
+            navItems.get(i).setAlpha(0.5f);
+        }
         // buildUI() 的 updateVoiceHint→rebuildTvFocus 可能已按线性顺序设过旧上下链，清掉再重建
         for (LinearLayout card : sectionCards) clearFocusChain(card);
         com.fongmi.android.tv.utils.DebugLog.d("ChatSetting", "新 UI 分组控件数："
                 + sectionCards.get(0).getChildCount() + "/" + sectionCards.get(1).getChildCount() + "/"
                 + sectionCards.get(2).getChildCount() + "/" + sectionCards.get(3).getChildCount() + "/"
                 + sectionCards.get(4).getChildCount() + "/" + sectionCards.get(5).getChildCount());
+        outer.addView(right); // 右侧内容列必须加进外层容器，否则左边导航再怎么点右边都是空的
         showSection(0);
         if (!tv) applyInsets(outer, pad);
         if (tv) setupTvFocus();
+        // 布局体检日志：右侧一整列没内容时，靠这几行看清尺寸与可见性
+        outer.post(() -> com.fongmi.android.tv.utils.DebugLog.d("ChatSetting", "新 UI 布局：outer="
+                + outer.getWidth() + "x" + outer.getHeight() + " nav=" + navBar.getWidth()
+                + " right=" + right.getWidth() + "x" + right.getHeight()
+                + " 可见分组=" + activeSection + " box=" + cardScrolls[activeSection].getWidth()
+                + "x" + cardScrolls[activeSection].getHeight() + " vis=" + cardScrolls[activeSection].getVisibility()
+                + " 卡片子数=" + sectionCards.get(activeSection).getChildCount()));
         return outer;
     }
 
