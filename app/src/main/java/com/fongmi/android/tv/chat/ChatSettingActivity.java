@@ -73,6 +73,9 @@ public class ChatSettingActivity extends AppCompatActivity {
     private final List<TextView> navItems = new ArrayList<>();
     private View[] cardScrolls;
     private int activeSection;
+    /** 新 UI 构建期：addSection 切到的当前分组卡片；buildUI() 的 add* 方法直接往这里加控件 */
+    private LinearLayout buildCard;
+    private boolean buildingNewUI;
     /** 「滋」间隔提示音音量：0~100，默认 50。选中即落盘并试听，改动即时生效 */
     private Button sepVolBtn;
     private int pendingSepVolume;
@@ -176,34 +179,13 @@ public class ChatSettingActivity extends AppCompatActivity {
      * 因此新旧 UI 的功能、即时落盘、TV 焦点链、锁屏联动完全同源，兼容问题可一键切回旧 UI。
      */
     private View buildNewUI() {
-        View old = buildUI();
         boolean tv = Util.isLeanback();
         int pad = dp(tv ? 24 : 16);
         ChatStyle.SettingTheme th = ChatStyle.settingTheme();
-        ScrollView sc = (ScrollView) old;
-        LinearLayout src = (LinearLayout) sc.getChildAt(0);
-        // 记下各分组对应的控件段：以 addSection 的标题 TextView 为界切分
-        List<List<View>> groups = new ArrayList<>();
-        for (int i = 0; i < ChatStyle.SETTING_SECTIONS.length; i++) groups.add(new ArrayList<>());
-        int group = -1;
-        List<View> ordered = new ArrayList<>();
-        for (int i = 0; i < src.getChildCount(); i++) ordered.add(src.getChildAt(i));
-        src.removeAllViews();
-        for (View v : ordered) {
-            if (v instanceof TextView && isSectionTitle(v)) {
-                String text = ((TextView) v).getText().toString();
-                group = sectionOf(text);
-                continue; // 分组卡片自己有标题，原小节标题不再单独显示
-            }
-            // buildUI() 里 setupTvFocus() 已按旧线性顺序给控件设过上下链；
-            // 搬到分组后必须清干净，否则隐藏分组会残留旧链，遥控器拨过去像卡住。
-            clearFocusChain(v);
-            if (group >= 0) groups.get(group).add(v);
-        }
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.HORIZONTAL);
         outer.setBackgroundColor(th.board);
-        outer.setLayoutParams(new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        outer.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // 左侧分类导航
         navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.VERTICAL);
@@ -226,19 +208,16 @@ public class ChatSettingActivity extends AppCompatActivity {
             item.setText(ChatStyle.SETTING_SECTIONS[i]);
             item.setTextSize(tv ? 15 : 12);
             item.setPadding(dp(10), dp(9), dp(10), dp(9));
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(th.radius);
-            item.setBackground(bg);
-            final int idx = i;
-            item.setOnClickListener(v -> showSection(idx));
             item.setFocusable(true);
             item.setFocusableInTouchMode(true);
+            final int idx = i;
+            item.setOnClickListener(v -> showSection(idx));
             focusables.add(item);
             navItems.add(item);
             navBar.addView(item, new LinearLayout.LayoutParams(-1, -2));
         }
         outer.addView(navBar);
-        // 右侧分组卡片，每组建一张卡片并套独立 ScrollView 便于切换
+        // 右侧：先备好六张空卡片（各自套 ScrollView），再让 buildUI() 把控件直接填进来
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         right.setPadding(dp(14), pad, pad, pad);
@@ -250,8 +229,8 @@ public class ChatSettingActivity extends AppCompatActivity {
         heading.setPadding(0, 0, 0, dp(10));
         right.addView(heading);
         cardsHost = right;
-        cardScrolls = new View[groups.size()];
-        for (int i = 0; i < groups.size(); i++) {
+        cardScrolls = new View[ChatStyle.SETTING_SECTIONS.length];
+        for (int i = 0; i < cardScrolls.length; i++) {
             ScrollView box = new ScrollView(this);
             box.setFillViewport(true);
             box.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
@@ -263,16 +242,22 @@ public class ChatSettingActivity extends AppCompatActivity {
             bg.setCornerRadius(th.radius);
             bg.setStroke(Math.max(1, dp(1)), th.stroke);
             card.setBackground(bg);
-            for (int j = 0; j < groups.get(i).size(); j++) {
-                View v = groups.get(i).get(j);
-                card.addView(v);
-            }
             box.addView(card, new ScrollView.LayoutParams(-1, -2));
             sectionCards.add(card);
             cardScrolls[i] = box;
             right.addView(box);
         }
-        // 页面底色 / 导航配色随主题在 applySettingTheme() 里统一刷新
+        // 关键：控件从出生就落在对应分组卡片里，不再「先建线性列表再搬家」
+        buildingNewUI = true;
+        buildUI(); // 内部 addSection/addCheck/addButton/... 会写进 buildCard
+        buildingNewUI = false;
+        buildCard = null;
+        // buildUI() 的 updateVoiceHint→rebuildTvFocus 可能已按线性顺序设过旧上下链，清掉再重建
+        for (LinearLayout card : sectionCards) clearFocusChain(card);
+        com.fongmi.android.tv.utils.DebugLog.d("ChatSetting", "新 UI 分组控件数："
+                + sectionCards.get(0).getChildCount() + "/" + sectionCards.get(1).getChildCount() + "/"
+                + sectionCards.get(2).getChildCount() + "/" + sectionCards.get(3).getChildCount() + "/"
+                + sectionCards.get(4).getChildCount() + "/" + sectionCards.get(5).getChildCount());
         showSection(0);
         if (!tv) applyInsets(outer, pad);
         if (tv) setupTvFocus();
@@ -291,10 +276,10 @@ public class ChatSettingActivity extends AppCompatActivity {
         }
     }
 
-    /** addSection 生成的标题 TextView 用特定颜色标记，便于搬家时识别分组边界 */
+    /** addSection 生成的标题 TextView 带专属 tag，搬家时用它识别分组边界（不依赖文字颜色） */
     private boolean isSectionTitle(View v) {
-        if (!(v instanceof TextView)) return false;
-        return ((TextView) v).getCurrentTextColor() == 0xFF7FB2FF;
+        Object tag = v.getTag();
+        return tag instanceof String && ((String) tag).startsWith("chat_section:");
     }
 
     /** 旧代码里的小节名 → 新 UI 的六个分类 */
@@ -410,7 +395,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         title.setTextSize(tv ? 24 : 20);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-2, -2);
         titleLp.bottomMargin = dp(6);
-        root.addView(title, titleLp);
+        if (!buildingNewUI) root.addView(title, titleLp);
 
         TextView tip = new TextView(this);
         tip.setText("改动即时生效，无需保存。");
@@ -418,7 +403,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         tip.setTextSize(tv ? 15 : 13);
         LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-2, -2);
         tipLp.bottomMargin = dp(18);
-        root.addView(tip, tipLp);
+        if (!buildingNewUI) root.addView(tip, tipLp);
 
         addSection(root, "服务器设置");
         // 新装默认留空（交流模块不启用）；hint 只说格式，不带任何默认域名，
@@ -449,7 +434,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         channelView.setTextSize(tv ? 18 : 15);
         LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(-2, -2);
         chLp.bottomMargin = dp(8);
-        root.addView(channelView, chLp);
+        host(root).addView(channelView, chLp);
         addButton(root, "切换 / 添加频道", v -> chooseChannel());
         addButton(root, "频道管理 / 清理记录", v -> manageChannels());
 
@@ -563,8 +548,8 @@ public class ChatSettingActivity extends AppCompatActivity {
 
         // 改动即时生效，底部「保存 / 返回」两个按钮已去掉（马先生 2026-12-04）。
         // TV 端焦点链只串页面里真实存在的输入项，链尾回到链首闭环，不再一路拨到最底。
-        if (tv) setupTvFocus();
-        if (!tv) applyInsets(root, pad);
+        if (tv && !buildingNewUI) setupTvFocus();
+        if (!tv && !buildingNewUI) applyInsets(root, pad);
         updateVoiceHint(); // 放在焦点链建好之后，让置灰项同时退出 TV 遥控器焦点
         updateLockMode();
         updateLockHint();
@@ -826,7 +811,18 @@ public class ChatSettingActivity extends AppCompatActivity {
         updateLockHint();
     }
 
+    /** 新 UI 构建期把控件直接加进当前分组卡片；旧 UI 原样加进线性列表 */
+    private LinearLayout host(LinearLayout root) {
+        return buildingNewUI && buildCard != null ? buildCard : root;
+    }
+
     private void addSection(LinearLayout root, String text) {
+        if (buildingNewUI) {
+            // 新 UI：切到对应分组卡片，小节标题由卡片自己承担，不再单独建 TextView
+            int idx = sectionOf(text);
+            buildCard = sectionCards.get(idx);
+            return;
+        }
         TextView v = new TextView(this);
         v.setText(text);
         v.setTextColor(0xFF7FB2FF);
@@ -834,7 +830,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.topMargin = dp(20);
         lp.bottomMargin = dp(8);
-        root.addView(v, lp);
+        host(root).addView(v, lp);
     }
 
     private EditText addField(LinearLayout root, String label, String value, String hint) {
@@ -842,7 +838,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         tv.setText(label);
         tv.setTextColor(0xFFCCCCCC);
         tv.setTextSize(Util.isLeanback() ? 16 : 13);
-        root.addView(tv, new LinearLayout.LayoutParams(-2, -2));
+        host(root).addView(tv, new LinearLayout.LayoutParams(-2, -2));
         EditText edit = new EditText(this);
         edit.setText(value == null ? "" : value);
         edit.setHint(hint);
@@ -852,7 +848,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         edit.setId(View.generateViewId());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(10);
-        root.addView(edit, lp);
+        host(root).addView(edit, lp);
         focusables.add(edit);
         return edit;
     }
@@ -863,7 +859,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         b.setAllCaps(false);
         b.setId(View.generateViewId());
         b.setOnClickListener(l);
-        root.addView(b, new LinearLayout.LayoutParams(-1, -2));
+        host(root).addView(b, new LinearLayout.LayoutParams(-1, -2));
         focusables.add(b);
         return b;
     }
@@ -876,7 +872,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         v.setTextSize(Util.isLeanback() ? 14 : 12);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(8);
-        root.addView(v, lp);
+        host(root).addView(v, lp);
         return v;
     }
 
@@ -896,7 +892,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         v.setBackgroundColor(0x33335A00);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(10);
-        root.addView(v, lp);
+        host(root).addView(v, lp);
         return v;
     }
 
@@ -973,7 +969,7 @@ public class ChatSettingActivity extends AppCompatActivity {
         c.setTextColor(0xFFDDDDDD);
         c.setTextSize(Util.isLeanback() ? 17 : 14);
         c.setId(View.generateViewId());
-        root.addView(c, new LinearLayout.LayoutParams(-1, -2));
+        host(root).addView(c, new LinearLayout.LayoutParams(-1, -2));
         focusables.add(c);
         return c;
     }
