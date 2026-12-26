@@ -658,6 +658,18 @@ public class ChatClient {
             DebugLog.d("Chat", "丢弃实时消息：房间不在本机频道列表 room=" + room);
             return;
         }
+        // 指令类消息（cmd）：服务端只转发不落库，客户端在此直接消费——不落库、不发气泡、
+        // 不计未读，绝不出现在消息列表里。具体指令类型由加密 payload 的 op 细分。
+        if (com.fongmi.android.tv.webdav.SyncNudge.WIRE_KIND.equals(j.optString("kind"))) {
+            try {
+                String plain = ChatCrypto.decrypt(channel, j.optString("ct", ""));
+                if (com.fongmi.android.tv.webdav.SyncNudge.isSyncCommand(plain)) {
+                    com.fongmi.android.tv.webdav.SyncNudge.receive(plain);
+                }
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
         ChatConfig.addChannel(channel); // 频道由同步/分享带过来时顺手补进已加入列表
         ChatMessage m = toMessage(j, channel);
         ChatDatabase.get().dao().insert(m);
@@ -822,7 +834,12 @@ public class ChatClient {
         if (items != null) {
             for (int i = 0; i < items.length(); i++) {
                 JSONObject j = items.optJSONObject(i);
-                if (j != null) list.add(toMessage(j, channel));
+                if (j == null) continue;
+                // 防御性过滤指令类消息：正常服务端对 cmd 不落库、历史里不会有，这里兜底防旧服务端/异常残留
+                if (com.fongmi.android.tv.webdav.SyncNudge.WIRE_KIND.equals(j.optString("kind"))) {
+                    continue;
+                }
+                list.add(toMessage(j, channel));
             }
         }
         if (!list.isEmpty()) ChatDatabase.get().dao().insert(list);

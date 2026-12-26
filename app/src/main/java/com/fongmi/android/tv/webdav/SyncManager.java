@@ -73,11 +73,11 @@ public class SyncManager {
      * 周期巡检：定时器固定每 POLL_TICK 秒跑一次 pollTick，由它按"上次探测 + 当前档位间隔"
      * 决定是否真发 PROPFIND，不用重建定时器、档位切换自然生效（马先生 12-16 觉得延时高）。
      * 档位：前台且能看见同步结果的页面 10 秒、其它前台 20 秒、后台/锁屏 2 分钟（后台不提频）。
-     * PROPFIND 只问版本、不下载正文，前台 10 秒一发的开销可忽略；真正全量同步仍由
+     * PROPFIND 只问版本、不下载正文，前台几秒一发的开销可忽略；真正全量同步仍由
      * busy/quietUntil/polling 闸门防重入，不会跟着变频繁。
      */
-    private static final int POLL_TICK = 10;
-    private static final long POLL_FAST_GAP = 9 * 1000L; // 比 POLL_TICK 短 1 秒留调度抖动余量，别退化成 20 秒
+    private static final int POLL_TICK = 4;
+    private static final long POLL_FAST_GAP = 3500L; // 前台可见页面提速（原 9s），必须明显小于 POLL_TICK，否则调度抖动退化成 2 轮
     private static final long POLL_NORMAL_GAP = 20 * 1000L;
     private static final long POLL_BACKGROUND_GAP = 120 * 1000L;
     /** 服务器不给版本属性时的兜底：最多 5 分钟才空跑一次完整同步 */
@@ -151,6 +151,7 @@ public class SyncManager {
         if (MoonSync.isWriting()) return; // 站点同步写库时不反向触发
         dirty.set(true);
         post(20);
+        SyncNudge.push();
     }
 
     /**
@@ -210,7 +211,7 @@ public class SyncManager {
         if (!LowSpec.sync()) return;
         if (pollTask != null && !pollTask.isDone()) return;
         pollTask = Task.scheduler().scheduleAtFixedRate(SyncManager::pollTick, POLL_TICK, POLL_TICK, TimeUnit.SECONDS);
-        DebugLog.d("Sync", "WebDAV 周期巡检已启动：每 " + POLL_TICK + " 秒一轮（前台 10/20 秒、后台 2 分钟分级）");
+        DebugLog.d("Sync", "WebDAV 周期巡检已启动：每 " + POLL_TICK + " 秒一轮（前台 4/20 秒、后台 2 分钟分级）");
     }
 
     private static synchronized void stopPoll() {
@@ -230,7 +231,7 @@ public class SyncManager {
             if (SystemClock.elapsedRealtime() < quietUntil.get()) return;
             if (busy.get() || polling.get()) return;
             long now = System.currentTimeMillis();
-            // 分级间隔：后台/锁屏 2 分钟（不提频）；前台能看见同步结果的页面 10 秒、其它 20 秒
+            // 分级间隔：后台/锁屏 2 分钟（不提频）；前台能看见同步结果的页面 3.5 秒、其它 20 秒
             long gap = pollGap();
             if (now - lastProbe.get() < gap) return;
             lastProbe.set(now);
@@ -318,6 +319,16 @@ public class SyncManager {
         } finally {
             polling.set(false);
         }
+    }
+
+    /**
+     * 交流服务「同步指令」触发：别的设备改完记录后经交流频道广播一条 sync_cmd，
+     * 本机收到就立刻拉一次，把「数十秒被动巡检」压成秒级。纯客户端触发，同步逻辑不变。
+     */
+    public static void nudge() {
+        if (!LowSpec.sync()) return;
+        if (!WebDavSetting.isSyncable()) return;
+        silent();
     }
 
     private static void silent() {

@@ -102,6 +102,7 @@ public class MoonSync {
         if (!MoonSetting.isSyncable()) return;
         if (writing || SyncManager.isBusy()) return; // 别和 WebDAV 同步互相打架
         post(20);
+        com.fongmi.android.tv.webdav.SyncNudge.push();
     }
 
     public static boolean isWriting() {
@@ -119,6 +120,16 @@ public class MoonSync {
     private static synchronized void cancel() {
         if (future != null) future.cancel(false);
         future = null;
+    }
+
+    /**
+     * 交流服务「同步指令」触发：别的设备改完记录后经交流频道广播一条 sync_cmd，
+     * 本机收到就立刻拉一次。纯客户端触发，同步逻辑不变。
+     */
+    public static void nudge() {
+        if (!LowSpec.sync()) return;
+        if (!MoonSetting.isSyncable()) return;
+        silent();
     }
 
     private static void silent() {

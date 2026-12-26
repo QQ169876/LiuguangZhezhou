@@ -310,11 +310,71 @@ public class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.VH> {
                 && ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR);
     }
 
+    /**
+     * 消息中间的时间标记：
+     * 当天 → HH:mm；昨天 / 前天 → 昨天 HH:mm、前天 HH:mm；
+     * 本周内 → 星期X HH:mm；超过本周但 7 天内 → 上周X HH:mm；
+     * 超过 7 天 → 沿用原日期格式（同年 M月d日 HH:mm，跨年 yyyy年M月d日 HH:mm）。
+     */
     private static String formatTime(long ts) {
         if (ts <= 0) return "";
-        String pattern = isSameDay(ts, System.currentTimeMillis())
-                ? "HH:mm" : (isSameYear(ts) ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm");
-        return new SimpleDateFormat(pattern, Locale.CHINA).format(new Date(ts));
+        long now = System.currentTimeMillis();
+        Calendar today = startOfDay(now);
+        Calendar day = startOfDay(ts);
+        long days = (today.getTimeInMillis() - day.getTimeInMillis()) / (24 * 60 * 60 * 1000L);
+        String hm = new SimpleDateFormat("HH:mm", Locale.CHINA).format(new Date(ts));
+        String prefix;
+        if (days == 0) {
+            return hm;
+        } else if (days == 1) {
+            prefix = "昨天";
+        } else if (days == 2) {
+            prefix = "前天";
+        } else if (days > 0 && days < 7) {
+            // 本周内直接说星期几；跨到上一周且还在 7 天内补「上」
+            boolean sameWeek = isSameWeek(today, day);
+            prefix = (sameWeek ? "" : "上") + weekName(day.get(Calendar.DAY_OF_WEEK));
+        } else {
+            String pattern = isSameYear(ts) ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm";
+            return new SimpleDateFormat(pattern, Locale.CHINA).format(new Date(ts));
+        }
+        return prefix + " " + hm;
+    }
+
+    private static Calendar startOfDay(long ts) {
+        Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(ts);
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c;
+    }
+
+    /** 以周一为一周起点，跟 Calendar 的 DAY_OF_WEEK 对齐（含周数边界）。 */
+    private static boolean isSameWeek(Calendar a, Calendar b) {
+        Calendar ca = (Calendar) a.clone();
+        Calendar cb = (Calendar) b.clone();
+        ca.setFirstDayOfWeek(Calendar.MONDAY);
+        cb.setFirstDayOfWeek(Calendar.MONDAY);
+        ca.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY);
+        cb.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY);
+        return ca.get(Calendar.ERA) == cb.get(Calendar.ERA)
+                && ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR)
+                && ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR);
+    }
+
+    private static String weekName(int dayOfWeek) {
+        switch (dayOfWeek) {
+            case Calendar.MONDAY: return "星期一";
+            case Calendar.TUESDAY: return "星期二";
+            case Calendar.WEDNESDAY: return "星期三";
+            case Calendar.THURSDAY: return "星期四";
+            case Calendar.FRIDAY: return "星期五";
+            case Calendar.SATURDAY: return "星期六";
+            case Calendar.SUNDAY:
+            default: return "星期日";
+        }
     }
 
     private static boolean isSameYear(long ts) {

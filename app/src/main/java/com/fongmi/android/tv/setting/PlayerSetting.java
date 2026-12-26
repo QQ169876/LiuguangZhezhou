@@ -115,7 +115,12 @@ public class PlayerSetting {
     }
 
     public static int getBackground() {
-        return Math.clamp(Prefers.getInt("background", 2), MIN_BACKGROUND, MAX_BACKGROUND);
+        // TV/legacy 端默认关后台播放（马先生 2026-12-26）：开关本来就在播放设置里，只是缺省值曾是「画中画」档，
+        // 在 leanback 上等同于「开」。手机端三档（关/开/画中画）保持原缺省不动。
+        // 用 contains 判断：只有从没设过这项的机器才吃新缺省；老用户存过的值一律不动，不悄悄改人配置。
+        if (Prefers.getPrefers().contains("background")) return Math.clamp(Prefers.getInt("background", 2), MIN_BACKGROUND, MAX_BACKGROUND);
+        int def = "leanback".equals(com.fongmi.android.tv.BuildConfig.FLAVOR_mode) ? 0 : 2;
+        return Math.clamp(Prefers.getInt("background", def), MIN_BACKGROUND, MAX_BACKGROUND);
     }
 
     public static void putBackground(int background) {
