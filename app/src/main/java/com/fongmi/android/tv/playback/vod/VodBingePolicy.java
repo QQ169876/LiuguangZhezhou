@@ -68,7 +68,10 @@ class VodBingePolicy {
 
     private final List<String> aiTitles = new ArrayList<>(); // 本轮大模型点名的剧名，搜到了就优先切它
     private List<String> keywords = new ArrayList<>();
-    private String seriesMain = ""; // 当前这部所属的系列：主标题（去掉「第X季」这类后缀）
+    private String seriesMain = ""; // 当前这部所属的系列：主体（去掉分部/副标题/季号）
+    private String seriesPart = ""; // 当前分部/篇章（台湾篇这种）；空=没有分部
+    private boolean partMode; // 主体下有并列分部：接同主体的下一个分部，不接「分部 第X季」
+    private boolean seriesAdopted; // 大模型给过主体/分部/季号结论，本地别再按旧主体搜
     private int seriesIndex = -1; // 当前是系列里的第几季；名字里没写就是 -1
     private boolean serialMode; // 名字里明写着第几季：只认这个系列的下一季，绝不换别的剧
     private boolean serialMarked; // 名字里明写着第几季/第几部（跟 serialMode 分开记：降级那两步会把它清掉，退路的判断还得认它）
@@ -286,10 +289,14 @@ class VodBingePolicy {
         region = BingeTags.regionOf(host.getVodName()); // 当前是哪一国的，后面就一路哪一国
         kind = currentKind(); // 当前是哪一种（短剧/漫剧/正剧），后面就一路哪一种，不串剧种
         singlePart = isSinglePart(); // 就一个文件的（电影这种）：按「续作 → 同类」往下接（马先生 2026-10-31）
-        seriesMain = BingeTags.serialMainOf(host.getVodName());
+        BingeTags.Title title = BingeTags.titleOf(host.getVodName());
+        seriesMain = title.subject; // 主体：分清主谓宾，别把「台湾篇」当成这部剧的主体
+        seriesPart = title.part;
         seriesIndex = BingeTags.serialOf(host.getVodName());
         if (singlePart && seriesIndex <= 0) seriesIndex = 0; // 《杀死比尔》这类没写第几部的：它自己算第一部，下一部自然是第二部
-        serialMode = !seriesMain.isEmpty() && (seriesIndex > 0 || singlePart);
+        partMode = !seriesPart.isEmpty() && seriesIndex <= 0; // 有并列分部、又没写季号：按分部往下接
+        serialMode = !seriesMain.isEmpty() && (seriesIndex > 0 || singlePart || partMode);
+        seriesAdopted = false;
         serialMarked = BingeTags.hasSerialMark(host.getVodName());
         keywords = serialMode ? partKeywords() : buildKeywords(host.getVodName());
         // 名字没写季/部号的剧集（《小富即安，不，本公子意在天下》这种）多半是系列第一部：
@@ -330,7 +337,7 @@ class VodBingePolicy {
         aiPickGate = !serialMode && !singlePart && AiSetting.ready();
         applyNext(host.getVodName()); // 让大模型报几部「下一部/下一季」的剧名，比本地题材词准
         if (aiPickGate) App.post(aiGateTask, AI_PICK_GRACE);
-        DebugLog.d("Binge", "开始刷剧，系列=" + (serialMode ? seriesMain + " 第" + seriesIndex + "部/季" : "无") + "，单部=" + singlePart + "，产地=" + region + "，剧种=" + BingeTags.kindWord(kind) + "，关键词=" + keywords + "，当前=" + host.getVodName());
+        DebugLog.d("Binge", "开始刷剧，主体=" + (serialMode ? seriesMain : "无") + "，分部=" + (seriesPart.isEmpty() ? "无" : seriesPart) + "，季号=" + seriesIndex + "，单部=" + singlePart + "，产地=" + region + "，剧种=" + BingeTags.kindWord(kind) + "，关键词=" + keywords + "，当前=" + host.getVodName());
         active = true;
         if (!serialMode) searchByType(); // 先开一路：直接去站点的「短剧」分类里端一盘出来，比关键词搜索准（系列剧/单部不用，先找续作）
         search();
@@ -392,7 +399,7 @@ class VodBingePolicy {
         // 配了大模型就更精准一点：把播放历史/收藏攒出的口味（常看题材、不碰题材、关注演员）一起递给模型。
         // 口味只用于同类里排序，不改「先续作、再同形态同题材」这条主线；没配大模型时这一整段都不跑。
         BingeTaste.Snap taste = BingeTaste.peek();
-        AiJudge.nextUp(name, typeName, region, BingeTags.kindWord(kind), actor, seriesMain, seriesIndex, got -> {
+        AiJudge.nextUp(name, typeName, region, BingeTags.kindWord(kind), actor, seriesMain, seriesIndex, seriesPart, got -> {
             if (myEpoch != epoch) return; // 这一轮已经作废，留给下一部
             aiAnswered = true;
             aiPickGate = false; // 排名到了：解除「等模型再挑」的闸
@@ -432,7 +439,7 @@ class VodBingePolicy {
     private void askSimilar(String name) {
         if (!AiSetting.ready()) return;
         final int myEpoch = epoch;
-        AiJudge.nextMovie(name, typeName, region, singlePart ? "" : BingeTags.kindWord(kind), actor, seriesMain, seriesIndex, got -> {
+        AiJudge.nextMovie(name, typeName, region, singlePart ? "" : BingeTags.kindWord(kind), actor, seriesMain, seriesIndex, seriesPart, got -> {
             if (myEpoch != epoch) return; // 这一轮已经作废，留给下一部
             similarAsked = true;
             similarNext = got;
@@ -476,7 +483,42 @@ class VodBingePolicy {
      * false 追加到队尾——答案来晚了，别打乱正在跑的搜索，只在本地词都搜空时才轮到它。
      * 题材词只当兜底排在后面（万一剧名在站里没有，题材词还能捞一批同类）。
      */
+    /**
+     * 配了大模型时，**主体以模型的结论为准**（马先生 2027-01-02：既然是智能，就得分清主谓宾）。
+     * 本地正则只当没配模型时的兜底，也用来校验模型答案；模型认定主体后，旧主体搜进池子的蹭名候选
+     * 一律清掉，关键词按新主体重排。没配大模型时这个方法永远不会被调到（Next 里没有结构化字段）。
+     * ⚠️ 只落地 subject。part/season 是模型对「当前这部」的描述，当前分部与季号由当前剧名说了算：
+     * 模型偶尔把「下一季」填进 season、把「下一个分部」填进 part，落地就会把 partMode 冲掉、
+     * 把正主《归墟》第3季判成当季（或把下一个分部判成当前分部），方向全反（马先生 2027-01-02）。
+     */
+    private void adoptSeries(AiJudge.Next next) {
+        if (next == null || seriesAdopted || next.subject == null || next.subject.isEmpty()) return;
+        // 模型偶尔把整个片名（连分部一起）填进 subject：再过一遍本地结构化解析，把分部削掉
+        String subject = BingeTags.titleOf(BingeTags.clean(next.subject)).subject;
+        if (subject.length() < 2 || AiGuard.blocked(subject)) return;
+        // 本地解析是校验模型答案的基准：主体后面跟额外实词的（归墟之上、归墟龙棺），别把错的当结论采纳
+        String local = BingeTags.titleOf(host.getVodName()).subject;
+        if (!local.isEmpty() && !subject.equals(local) && subject.startsWith(local)
+                && !BingeTags.serialTailOf(subject.substring(local.length()))) {
+            DebugLog.d("Binge", "大模型主体结论带了额外实词，不采纳：" + subject);
+            return;
+        }
+        seriesAdopted = true;
+        if (subject.equals(seriesMain)) return; // 本地主体已经对了，什么都不用动
+        if (next.season > 0 && next.season != seriesIndex)
+            DebugLog.d("Binge", "大模型季号=" + next.season + " 与本地=" + seriesIndex + " 不一致，以当前剧名为准");
+        seriesMain = subject;
+        keywords = serialMode ? partKeywords() : keywords;
+        keywordIndex = 0;
+        for (java.util.Iterator<Vod> it = pool.iterator(); it.hasNext(); ) {
+            if (serialMode && !isNextSerial(it.next().getName())) it.remove();
+        }
+        DebugLog.d("Binge", "大模型认定主体=" + seriesMain + " 分部=" + seriesPart + " 季号=" + seriesIndex + "，关键词=" + keywords);
+    }
+
     private boolean addNext(AiJudge.Next next, boolean front) {
+        // 只在还在找本系列续作时采纳模型的结构化结论；已经降级改推同类了就别再改主体
+        if (!similarFallback && !genreFallback && !tasteFallback) adoptSeries(next);
         // 系列剧只要下一季的写法，别把队首挤满；单部的多留两个同类位置；
         // 按口味推荐那一步模型最多给 6 部，都收下（这时候队里本来就是空的）；
         // 普通刷剧问的是「续集＋推荐排名」：排名就是要一部部往下播的，多收几个（马先生 2026-11-10）
@@ -521,7 +563,7 @@ class VodBingePolicy {
         // 违禁词那道闸在 AiJudge.nextUp 里（先抠词、理顺再发，抠光了才拒答），这里不再重复拦
         BingeTaste.Snap taste = BingeTaste.peek(); // 和主问带同一份口味，别让预热先用无口味的答案占了缓存
         AiJudge.nextUp(name, typeName, region, BingeTags.kindWord(kind), actor, BingeTags.serialMainOf(name), BingeTags.serialOf(name),
-                null, taste.liked, taste.avoided, taste.stars);
+                BingeTags.partOf(name), null, taste.liked, taste.avoided, taste.stars);
     }
 
     /**
@@ -533,6 +575,16 @@ class VodBingePolicy {
      * 不掺题材词、不掺兜底词：搜出来再靠 filter 挑掉不相关的，纯属浪费一次搜索。
      */
     private List<String> partKeywords() {
+        // ⭐ 有并列分部的（2027-01-02）：主体才是这部剧，分部只是其中一个并列条目。
+        // 搜主体把各分部端回来，靠 filter/isNextSerial 挑下一个分部；**绝不搜「台湾篇 第2季」** ——
+        // 那是在给分部找下一季，主体和谓语都搞错了。
+        if (partMode) {
+            List<String> keys = new ArrayList<>();
+            keys.add(seriesMain);                      // 搜主体，把各分部一并端回来
+            keys.add(seriesMain + " " + seriesPart);    // 站源按分部收条目的
+            // 配了大模型时 addNext 会把模型报的「下一个分部」写法顶到队首，本地只做兜底
+            return keys;
+        }
         List<String> keys = new ArrayList<>();
         // ⭐ 部/季谁先搜，看**这部自己名字里写的是哪个**：整部压成一个文件的剧（《持械入宋：第十季》）
         // 会被算成「单部」，照「单部=电影」的老规矩先搜「第11部」，把「第11季」排到第三位——
@@ -1054,6 +1106,10 @@ class VodBingePolicy {
      */
     private boolean laterPart(String name) {
         if (seriesMain.isEmpty() || !sameSeries(seriesMain, name)) return false;
+        if (partMode) { // 分部模式：同主体的另一个并列分部就是「下一部」
+            String part = BingeTags.partOf(name);
+            return !part.isEmpty() && !part.equals(seriesPart);
+        }
         return BingeTags.serialOf(name) > Math.max(seriesIndex, 1);
     }
 
@@ -1067,16 +1123,25 @@ class VodBingePolicy {
      */
     private boolean isNextSerial(String name) {
         if (!sameSeries(seriesMain, name)) return false;
+        if (partMode) { // 分部模式：目标是同主体的下一个分部，不是分部的下一季
+            String part = BingeTags.partOf(name);
+            return !part.isEmpty() && !part.equals(seriesPart) && !name.equals(host.getVodName());
+        }
         int index = BingeTags.serialOf(name);
         if (index > 0) {
             // 当前这部没写第几部（《杀死比尔》）时 seriesIndex=0，它自己算第一部，所以从第二部起才算「下一部」
             return index > Math.max(seriesIndex, 1);
         }
-        // 认不出季号：只要不是当前这部（换站重发、拆成上下部的那种）就先收着，交给验货
-        String a = BingeTags.clean(name);
-        String b = BingeTags.clean(host.getVodName());
-        if (a.isEmpty() || b.isEmpty()) return true;
-        return !a.startsWith(b) && !b.startsWith(a);
+        // 认不出季号：以前「只要不是当前这部就先收着」，口子太大——「归墟之上」正是从这儿混进来的。
+        // 现在只放行「主体后面紧跟编号/季号写法」的（《镖人3：风起大漠》这种另起副标题的续季），
+        // 主体后面跟了额外实词的（归墟之上、归墟龙棺、归墟道尊）一律不收。
+        String a = BingeTags.clean(seriesMain);
+        String b = BingeTags.clean(name);
+        if (a.length() < 2 || !b.startsWith(a)) return false;
+        String rest = b.substring(a.length());
+        if (!BingeTags.serialTailOf(rest)) return false;
+        String current = BingeTags.clean(host.getVodName());
+        return !b.equals(current) && (current.isEmpty() || !b.startsWith(current));
     }
 
     /**
@@ -1085,12 +1150,18 @@ class VodBingePolicy {
      * 主标题够长（≥3 字）才允许「被包在中间」，两字的（《镖人》）只认开头对得上的，免得撞进别的剧。
      */
     private boolean sameSeries(String main, String name) {
-        if (BingeTags.sameSerial(main, name)) return true;
+        if (main == null || main.isEmpty()) return false;
+        // 结构化判定：候选的主体必须跟当前主体一致
+        if (BingeTags.sameSubject(main, name)) {
+            return true;
+        }
+        // 站源在主体后面又缀了点东西：只有紧跟编号/季号/分部写法才认（兼容「镖人3：风起大漠」），
+        // 跟额外实词的（归墟之上 / 归墟龙棺3 / 归墟道尊第3季）一律不算同系列。
         String a = BingeTags.clean(main);
         String b = BingeTags.clean(name);
         if (a.length() < 2 || b.length() <= a.length()) return false;
-        if (b.startsWith(a)) return true;
-        return a.length() >= 3 && b.contains(a);
+        if (!b.startsWith(a)) return false; // 「被包在中间」那条老口子关掉：蹭名字的全从这儿进来
+        return BingeTags.serialTailOf(b.substring(a.length()));
     }
 
     /**
@@ -1168,7 +1239,7 @@ class VodBingePolicy {
         // 以前季号差只值 20 分/季，模型把第四季排第一就 +300，播完第一季一下跳到第四季。
         // 只认本系列的后续季，别的剧一律不分层 —— 普通刷剧（跨剧推荐）的排序一点不动。
         boolean layered = false;
-        for (Vod v : pool) if (serialGap(v.getName()) >= 0) { layered = true; break; }
+        for (Vod v : pool) if (tierOf(v.getName()) != TIER_OTHER) { layered = true; break; }
         final boolean bySeason = layered;
         pool.sort((a, b) -> {
             if (bySeason) {
@@ -1193,6 +1264,7 @@ class VodBingePolicy {
     private static final int TIER_OTHER = Integer.MAX_VALUE;
 
     private int tierOf(String name) {
+        if (partMode && isNextSerial(name)) return 0; // 同主体的下一个分部：单独占紧邻那一档
         int gap = serialGap(name);
         return gap < 0 ? TIER_OTHER : gap;
     }
@@ -1351,6 +1423,7 @@ class VodBingePolicy {
      */
     private int serialScore(String name) {
         if (seriesMain.isEmpty() || !sameSeries(seriesMain, name)) return 0;
+        if (partMode && isNextSerial(name)) return 200; // 同主体的下一个分部顶到最前
         int index = BingeTags.serialOf(name);
         if (index < 0) return 0;
         int want = Math.max(1, seriesIndex) + 1;
@@ -1566,8 +1639,15 @@ class VodBingePolicy {
         if (detail == null || item == null) return false;
         String name = item.getName();
         if (BingeTags.isBanned(name)) return false;
-        // 系列的下一季：只要有播放列表就接上，剧种/分类/集数门槛一概不挑（同上，续季常被误判）
-        if (serialMode && isNextSerial(name) && hasEpisodes(detail)) return true;
+        // 系列的下一季/下一个分部：有播放列表就接上，集数门槛不挑（续季常被误判）。
+        // 但**内容相关闸不能全免**：名字上明写别的剧种、详情里明写别国产地的，证据确凿就别切过去，
+        // 免得「归墟之上」这类蹭名字的剧只凭一条播放列表就蒙混过关（2027-01-02）。
+        if (serialMode && isNextSerial(name) && hasEpisodes(detail)) {
+            if (BingeTags.kindMismatch(name, kind)) return false;
+            if (partMode) return true; // 分部常按地区拆（台湾篇/东南亚篇），产地闸会把其它分部误杀掉
+            String info = String.valueOf(detail.getArea()) + detail.getTypeName() + name;
+            return BingeTags.sameRegion(regionBase(), info);
+        }
         // 单部作品（电影）以及它降级后推荐的同类：本来就只有一个文件，能播就算接上了。
         // ⚠️ 降级推荐里那些拿题材词搜回来的普通同类，还是得照剧种/产地过一遍，
         // 否则刷着国产古装剧忽然给你接一部别的剧种的（这条口子以前开得太大）
@@ -1834,6 +1914,9 @@ class VodBingePolicy {
         recentFamilies.clear();
         region = "";
         seriesMain = "";
+        seriesPart = "";
+        partMode = false;
+        seriesAdopted = false;
         seriesIndex = -1;
         serialMode = false;
         serialMarked = false;

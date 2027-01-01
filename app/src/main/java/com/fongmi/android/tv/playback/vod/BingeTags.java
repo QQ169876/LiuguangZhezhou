@@ -325,6 +325,21 @@ public class BingeTags {
     private static final Pattern SERIAL_EN = Pattern.compile("(?i)(?<![a-z])(?:season\\s*|s)0?(\\d{1,2})(?![a-z\\d])");
     private static final Pattern SERIAL_ROMAN = Pattern.compile("[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]{1,2}");
     private static final Pattern SERIAL_TAIL = Pattern.compile("(?<![集章话部季篇a-zA-Z\\d])(\\d{1,2})$");
+
+    /**
+     * 并列分部/篇章标签：AI 漫剧常按地区或方位拆成几个并列分部（《我是地狱》台湾篇、东南亚篇、日韩篇）。
+     * ⚠️ 分部不是主体，也不是季号：以前的 SERIAL_SUFFIX 削不掉「台湾篇」，整部被当成系列主标题，
+     * 于是去搜「我是地狱台湾篇 第2季」——主谓语全错了（马先生 2027-01-02）。
+     */
+    private static final String[] PART_LABELS = {
+        "东南亚篇", "台湾篇", "日韩篇", "日本篇", "韩国篇", "欧美篇", "大陆篇", "内地篇", "港台篇", "亚洲篇",
+        "中国篇", "现代篇", "古代篇", "民国篇", "都市篇", "校园篇", "特别篇", "番外篇", "前传篇", "后传篇",
+        "外传篇", "序章篇", "终章篇", "上部篇", "下部篇", "最终篇", "第一篇章"
+    };
+    /** 「之XX」是另起的副标题，不是系列主标题的一部分（「归墟之上」≠「归墟」） */
+    private static final Pattern SUBTITLE_OF = Pattern.compile("之[\\u4e00-\\u9fa5]{1,6}$");
+    /** 主体后面紧跟的是编号/季号写法（数字、第X季、罗马数字、S2、篇、部、季），还是额外实词 */
+    private static final Pattern SERIAL_TAIL_HEAD = Pattern.compile("^[\\dⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ第季部篇章Ss]");
     private static final String[] ROMAN = {"Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ", "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ", "Ⅺ", "Ⅻ"};
 
     private static final Pattern EPISODES = Pattern.compile("(\\d{1,4})\\s*[集章话]");
@@ -458,25 +473,108 @@ public class BingeTags {
         return serialOf(name) > 0;
     }
 
-    /** 系列主标题：去掉季号和噪声之后剩下的名字，同一个系列应当抠出同一个名字 */
-    public static String serialMainOf(String name) {
-        if (name == null || name.isEmpty()) return "";
-        String text = clean(name);
-        text = SERIAL_SUFFIX.matcher(text).replaceAll("");
+    /**
+     * 结构化标题（2027-01-02）：一部片要分清**主体 / 分部 / 副标题 / 季号**，别把修饰语当主语。
+     * 《我是地狱台湾篇》→ 主体「我是地狱」、分部「台湾篇」；《归墟之上》→ 主体「归墟之上」、副标题「之上」；
+     * 《归墟第3季》→ 主体「归墟」、季号 3。配了大模型时这几个字段由模型复核（见 AiJudge.Next），
+     * 本地这份既是没配模型时的兜底，也是校验模型答案的基准。
+     */
+    public static final class Title {
+        public final String subject;  // 主体（系列名）
+        public final String part;     // 并列分部/篇章，空=没有
+        public final String subtitle; // 「之XX」副标题，空=没有
+        public final int index;       // 季/部号，-1=没写
+        public final String unit;     // 季/部/篇/章
+
+        Title(String subject, String part, String subtitle, int index, String unit) {
+            this.subject = subject == null ? "" : subject;
+            this.part = part == null ? "" : part;
+            this.subtitle = subtitle == null ? "" : subtitle;
+            this.index = index;
+            this.unit = unit == null ? "" : unit;
+        }
+
+        public boolean hasPart() {
+            return !part.isEmpty();
+        }
+    }
+
+    /** 把一个片名拆成主体/分部/副标题/季号；纯函数，好单测 */
+    public static Title titleOf(String name) {
+        if (name == null || name.isEmpty()) return new Title("", "", "", -1, "");
+        String raw = halfWidth(name);
+        int index = serialOf(raw);
+        String unit = "";
+        Matcher unitMatcher = SERIAL_CN.matcher(raw);
+        if (unitMatcher.find()) {
+            String mark = unitMatcher.group();
+            for (int i = 0; i < mark.length(); i++) {
+                char c = mark.charAt(i);
+                if (c == '季' || c == '部' || c == '篇' || c == '章') { unit = String.valueOf(c); break; }
+            }
+        }
+        String text = clean(raw);
+        // 先削季号（clean 已经把「第一季/第二季/第三季」这类噪声词去掉了，剩下的写法在这里处理）
         text = SERIAL_CN.matcher(text).replaceAll("");
         text = SERIAL_EN.matcher(text).replaceAll("");
         text = SERIAL_ROMAN.matcher(text).replaceAll("");
-        return text.trim();
+        if (index > 0) text = SERIAL_TAIL.matcher(text).replaceAll("");
+        // 再削并列分部：先按已知分部词表精确对结尾（从长到短），没命中再取末尾最短的「X篇」。
+        // ⚠️ 不能用贪婪正则 [\u4e00-\u9fa5]{1,5}篇$ —— 它会把主体一起吃掉：
+        // 「我是地狱东南亚篇」会被削成主体「我是」、分部「地狱东南亚篇」。
+        String part = "";
+        for (String label : PART_LABELS) if (text.endsWith(label)) { part = label; break; }
+        if (part.isEmpty()) {
+            for (int len = 2; len <= 4 && len < text.length(); len++) {
+                String tail = text.substring(text.length() - len);
+                if (tail.endsWith("篇")) { part = tail; break; }
+            }
+        }
+        if (!part.isEmpty()) {
+            String rest = text.substring(0, text.length() - part.length());
+            if (rest.length() >= 2) text = rest; // 剥完主体至少还得剩 2 个字
+            else part = "";
+        }
+        // 「之XX」只做标记：**不从主体里削掉**。以前 SERIAL_SUFFIX 把它当续集后缀削成「归墟」，
+        // 于是「归墟之上」跟「归墟」认成同一个系列，蹭名字的剧就这么混进下一季候选里。
+        String subtitle = "";
+        Matcher ofMatcher = SUBTITLE_OF.matcher(text);
+        if (ofMatcher.find()) subtitle = ofMatcher.group();
+        return new Title(text.trim(), part, subtitle, index, unit);
     }
 
-    /** 两部剧是不是同一个系列：主标题一致；站源写法差一两个字（「权力的游戏」/「权力的游戏 第2季」）也算 */
-    public static boolean sameSerial(String current, String candidate) {
+    /** 系列主标题 = 结构化之后的主体（原来那套只削后缀的正则会把「归墟之上」削成「归墟」） */
+    public static String serialMainOf(String name) {
+        return titleOf(name).subject;
+    }
+
+    /** 分部/篇章标签，没有返回空串 */
+    public static String partOf(String name) {
+        return titleOf(name).part;
+    }
+
+    /** 两部剧是不是同一个主体：主体必须一致，或站源写法只差一两个字 */
+    public static boolean sameSubject(String current, String candidate) {
         String a = serialMainOf(current);
         String b = serialMainOf(candidate);
         if (a.length() < 2 || b.length() < 2) return false;
         if (a.equals(b)) return true;
         if (a.contains(b) || b.contains(a)) return Math.abs(a.length() - b.length()) <= 1;
         return false;
+    }
+
+    /**
+     * 主体后面跟的是不是「编号/季号/分部」而不是额外实词。
+     * 「归墟」+「第3季」→ true；「归墟」+「龙棺3」「道尊第3季」「之上」→ false。
+     * 《镖人3：风起大漠》这类副标题续季（主体后紧跟数字）仍放行，别把老规矩卡死。
+     */
+    public static boolean serialTailOf(String rest) {
+        return rest != null && !rest.isEmpty() && SERIAL_TAIL_HEAD.matcher(rest).find();
+    }
+
+    /** 两部剧是不是同一个系列：主标题一致；站源写法差一两个字（「权力的游戏」/「权力的游戏 第2季」）也算 */
+    public static boolean sameSerial(String current, String candidate) {
+        return sameSubject(current, candidate);
     }
 
     /** 第 n 季的中文说法（1→一、2→二、11→十一），拼「主标题 第二季」这种搜索词用 */
@@ -526,7 +624,7 @@ public class BingeTags {
             if (clean.contains(tag) && !keys.contains(tag)) keys.add(tag);
             if (keys.size() >= 3) break;
         }
-        String main = SERIAL_SUFFIX.matcher(clean).replaceAll("").trim();
+        String main = titleOf(title).subject; // 主体，别再拿只削后缀的正则把「归墟之上」当成「归墟」
         if (main.length() >= 2 && !main.equals(clean) && !keys.contains(main)) keys.add(main);
         if (clean.length() >= 2 && !keys.contains(clean)) keys.add(clean);
         String type = clean(typeName);

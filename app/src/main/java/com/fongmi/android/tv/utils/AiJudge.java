@@ -94,7 +94,9 @@ public class AiJudge {
     // ① 认片别被别名带偏（极速追杀=疾速追杀）；② 认系列演员只当参考、以品牌/故事线为准（《变形金刚》换主演）；③ 续作写法列全。
     private static final String SYSTEM_NEXT = "你是陪用户看电视的影视顾问，熟悉电影、电视剧、短剧和 AI 漫剧。用户刚看完一部作品想接着往下看，会用很口语的话把片名告诉你。"
             + "按影视常识一步步想清楚，严格按下面的先后作答——这两步的先后是硬要求："
-            + "第一步（最重要，先做）：判断它有没有紧接着的下一部/续集/下一季。"
+            + "第零步（先分清主谓宾）：这部剧的**主体**是哪个（写进 subject）；「台湾篇」「东南亚篇」「日韩篇」这类是主体下面的并列分部（写进 part），不是主体也不是季号；刚看完的季/部号写进 season（没写季号给 -1）。"
+            + "主体后面多出来的实词（如「归墟之上」「归墟龙棺」）是另一部剧或蹭名字的条目，绝不能当成本系列的续作。按分部展开的系列，下一部是同主体的另一个分部，不要去找「当前分部的下一季」。"
+            + "第一步（最重要，先做）：判断它有没有紧接着的下一部/续集/下一季/下一个分部。"
             + "先认清是哪部：片名来自资源站，常是别名、错字或另一种译法（比如「极速追杀」其实是「疾速追杀」），按常识认出是哪部，别被字面写法带偏。"
             + "认续作、认系列时，主演只能当参考、不是硬条件——很多系列换过主演（《变形金刚》《007》《碟中谍》）仍是同一系列，以系列名、故事线、上映顺序为准。"
             + "有下一部就 has_next 给 true，把它下一部在视频站里可能出现的各种写法都列全——标准译名、别名、「第X部」「第X季」、连写数字、罗马数字、英文名、另起的副标题各给一种，"
@@ -105,23 +107,27 @@ public class AiJudge {
             + "AI漫剧/动态漫/沙雕漫都算「漫剧」，动漫/动画算「动画」，真人出演算「真人剧」——同类必须同一种形态。picks 逐项给作品名：title 填片名/剧名（续作把各种写法都列上），"
             + "note 填一句 20 字以内理由、说清为什么接这部；片名和理由放同一个对象里，别串位。"
             + "titles 和 notes 是老版本兼容字段，填了 picks 就都留空数组。tags 给 2~3 个题材词（含形态词），reason 一句话概括共同特征、40 字以内。"
-            + "只输出 JSON，不要任何解释：{\"reason\":\"共同特征\",\"picks\":[{\"title\":\"片名\",\"note\":\"为什么接这部\"}],\"titles\":[],\"notes\":[],\"tags\":[\"题材词\"],\"has_next\":true}";
+            + "只输出 JSON，不要任何解释：{\"subject\":\"主体（系列名/片名）\",\"part\":\"当前分部或空串\",\"season\":2,\"reason\":\"共同特征\",\"picks\":[{\"title\":\"片名\",\"note\":\"为什么接这部\"}],\"titles\":[],\"notes\":[],\"tags\":[\"题材词\"],\"has_next\":true}";
 
     /**
      * 系列剧「下一季」：站源写法五花八门（第3季 / 第三季 / 剧名3 / S3 / 之某某），
      * 本地正则抠不全会漏，模型知道这个系列的正名和季号排列，让它把可能的写法一次性给齐。
      */
-    private static final String SYSTEM_NEXT_SEASON = "你是影视资料助手。用户刚看完一个系列的某一季，想知道后面还有没有，要接着看。"
+    private static final String SYSTEM_NEXT_SEASON = "你是影视资料助手，擅长分清一部剧的**主体、分部/篇章、季号**。用户刚看完一个系列的某一季或某一个分部，想知道后面还有没有，要接着看。"
             + "题面里若给了【已核实的本剧档案】（形态/题材/主题/主演/地区），一律以它为准，别把这部剧认成别的题材或形态。"
-            + "先判断这个系列**还有没有下一季**：有就 has_next 给 true，已经完结/确定没有了就给 false，拿不准给 null。"
-            + "有可能就把这个系列**下一季**在影视站里可能出现的名称写法都列出来，每种都要："
-            + "中文季号（第X季）、阿拉伯季号（第X季）、连写（剧名X）、英文（Season X / SX）、以及续作另起的名字（如「XX之YYY」）。"
-            + "只要下一季，最多 4 个；确定没有下一季就返回空数组。"
-            + "先用 reason 写一句判断依据：这个系列官方一共到第几季、有没有完结、刚看完的是第几季、下一季该是第几季——先把季号想清楚再给写法，别凭印象乱报；"
+            + "第一步（先把主谓宾认清）：主体是这部剧本身（系列名）。「台湾篇」「东南亚篇」「日韩篇」这类是主体下面的**并列分部**，不是主体，也不是季号；"
+            + "「之XX」或主体后面多出来的实词（如「归墟之上」「归墟龙棺」「归墟道尊」）是另一部剧或蹭名字的条目，绝不能当成本系列的续作。"
+            + "把主体写进 subject、当前分部写进 part（没有分部就空串）、刚看完的季号写进 season（没写季号给 -1）。"
+            + "第二步判断还有没有：有就 has_next 给 true，已经完结/确定没有了给 false，拿不准给 null。"
+            + "系列按分部展开的，下一部是**同主体的另一个分部**，不要去找「当前分部的下一季」；按季展开的，下一部是紧邻的下一季，不许跳季。"
+            + "有可能就把**下一季/下一个分部**在影视站里可能出现的名称写法都列出来，每种都要："
+            + "中文季号（第X季）、阿拉伯季号（第X季）、连写（剧名X）、英文（Season X / SX）、分部名（如「主体 东南亚篇」）、以及续作另起的名字（如「XX之YYY」）。"
+            + "只要紧邻的下一部，最多 4 个；确定没有就返回空数组。"
+            + "先用 reason 写一句判断依据：主体是哪一个、当前是哪个分部/第几季、这个系列官方一共到第几季、有没有完结、下一部该是第几季或哪个分部——先想清楚再给写法，别凭印象乱报；"
             + "季号写法必须照当前剧名原样接着写：当前是阿拉伯数字「第10季」就给「第11季」，当前是中文「第十季」就给「第十一季」，别混着来；给的名字要能直接拿去站内搜到条目并取到播放地址；"
-            + "再用 picks 逐项给写法，每项 title 填一种名称写法、note 说明这是哪种写法（中文季号/阿拉伯季号/连写/英文/另起的名字），别串位。"
+            + "再用 picks 逐项给写法，每项 title 填一种名称写法、note 说明这是哪种写法（中文季号/阿拉伯季号/连写/英文/分部名/另起的名字），别串位。"
             + "titles 和 notes 是给老版本用的兼容字段，填了 picks 就都留空数组。"
-            + "只输出 JSON，不要任何解释：{\"reason\":\"判断依据\",\"picks\":[{\"title\":\"名称写法\",\"note\":\"哪种写法\"}],"
+            + "只输出 JSON，不要任何解释：{\"subject\":\"主体（系列名）\",\"part\":\"当前分部或空串\",\"season\":2,\"reason\":\"判断依据\",\"picks\":[{\"title\":\"名称写法\",\"note\":\"哪种写法\"}],"
             + "\"titles\":[],\"notes\":[],\"tags\":[],\"has_next\":true}";
 
     /**
@@ -195,6 +201,12 @@ public class AiJudge {
         public final String reason;
         /** 模型说的「这个系列还有没有下一季」：TRUE 有、FALSE 已经完结、null 没说清。普通（非系列）推荐永远是 null */
         public final Boolean hasNext;
+        /** 2027-01-02 结构化主体：这部剧的**主体**（系列名），分部/篇章只是它的并列条目，不是主体 */
+        public final String subject;
+        /** 当前分部/篇章（台湾篇、东南亚篇这类），空=没有分部 */
+        public final String part;
+        /** 模型认定的当前季/部号，-1=没给 */
+        public final int season;
 
         Next(List<String> titles, List<String> tags) {
             this(titles, tags, null);
@@ -205,12 +217,20 @@ public class AiJudge {
         }
 
         Next(List<String> titles, List<String> tags, Boolean hasNext, List<String> notes, String reason) {
+            this(titles, tags, hasNext, notes, reason, "", "", -1);
+        }
+
+        Next(List<String> titles, List<String> tags, Boolean hasNext, List<String> notes, String reason,
+             String subject, String part, int season) {
             this.titles = titles == null ? new ArrayList<>() : titles;
             this.tags = tags == null ? new ArrayList<>() : tags;
             this.hasNext = hasNext;
             this.notes = notes == null ? new ArrayList<>() : new ArrayList<>(notes);
             while (this.notes.size() < this.titles.size()) this.notes.add(""); // 老缓存/老格式没有理由：补齐空串，别让下标对不上
             this.reason = reason == null ? "" : reason;
+            this.subject = subject == null ? "" : subject;
+            this.part = part == null ? "" : part;
+            this.season = season;
         }
 
         boolean isEmpty() {
@@ -536,8 +556,9 @@ public class AiJudge {
         String head = mode == MODE_MOVIE ? "movie·" : mode == MODE_SERIAL ? "serial·" : mode == MODE_TASTE ? "taste·" : "";
         // 版本必须和 loadNext() 认的前缀一致：2026-11-24 续播问法改成「先判续集、没有才同类」的对话式，
         // 单部（电影）和刷剧（剧集/漫剧）两路都改了，旧答案（v6 直接同类 / v5·movie / v4·开头刷剧）一律不复用，升到 v7；
-        // 系列下一季、口味兜底这两路提示词没动，续用 v4，别无谓烧钱重问。
-        String ver = mode == MODE_MOVIE || mode == MODE_GENERIC ? "v7·" : "v4·";
+        // 2027-01-02 通用/单部这两路也加了「主体/分部/季号」结构化结论，问法变了，旧缓存不带这些字段，升到 v8；
+        // 系列下一季那一路同样加了结构化结论，升到 v5；口味兜底那一路没动，续用 v4，别无谓烧钱重问。
+        String ver = mode == MODE_MOVIE || mode == MODE_GENERIC ? "v8·" : mode == MODE_SERIAL ? "v5·" : "v4·";
         return ver + head + name + "·" + (TextUtils.isEmpty(kindWord) ? "" : kindWord) + "·" + (TextUtils.isEmpty(region) ? "" : region);
     }
 
@@ -698,8 +719,14 @@ public class AiJudge {
      */
     public static void nextUp(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex,
                               NextCallback callback, List<String> liked, List<String> avoided, List<String> stars) {
+        nextUp(name, typeName, region, kindWord, actor, seriesMain, seriesIndex, "", callback, liked, avoided, stars);
+    }
+
+    /** 带分部/篇章的结构化版：配了大模型时把「主体 + 当前分部 + 季号」一起递过去，模型才分得清主谓宾（2027-01-02） */
+    public static void nextUp(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex,
+                              String seriesPart, NextCallback callback, List<String> liked, List<String> avoided, List<String> stars) {
         int mode = seriesIndex > 0 && seriesMain != null && !seriesMain.isEmpty() ? MODE_SERIAL : MODE_GENERIC;
-        askNext(name, typeName, region, kindWord, actor, seriesMain, seriesIndex, mode, callback, liked, avoided, stars);
+        askNext(name, typeName, region, kindWord, actor, seriesMain, seriesIndex, seriesPart, mode, callback, liked, avoided, stars);
     }
 
     /**
@@ -707,8 +734,8 @@ public class AiJudge {
      * 看着《杀死比尔》就接《杀死比尔2》，没有第三部了再推《极速追杀》这类同类型的）。
      * 问法跟刷剧不一样，缓存也按问法分开记，两路的答案不会互相顶掉。
      */
-    public static void nextMovie(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex, NextCallback callback) {
-        askNext(name, typeName, region, kindWord, actor, seriesMain, seriesIndex, MODE_MOVIE, callback);
+    public static void nextMovie(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex, String seriesPart, NextCallback callback) {
+        askNext(name, typeName, region, kindWord, actor, seriesMain, seriesIndex, seriesPart, MODE_MOVIE, callback);
     }
 
     /**
@@ -718,14 +745,14 @@ public class AiJudge {
      */
     public static void recommend(String name, String typeName, String region, String kindWord, String actor,
                                  List<String> liked, List<String> avoided, List<String> stars, NextCallback callback) {
-        askNext(name, typeName, region, kindWord, actor, "", 0, MODE_TASTE, callback, liked, avoided, stars);
+        askNext(name, typeName, region, kindWord, actor, "", 0, "", MODE_TASTE, callback, liked, avoided, stars);
     }
 
-    private static void askNext(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex, int mode, NextCallback callback) {
-        askNext(name, typeName, region, kindWord, actor, seriesMain, seriesIndex, mode, callback, null, null, null);
+    private static void askNext(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex, String seriesPart, int mode, NextCallback callback) {
+        askNext(name, typeName, region, kindWord, actor, seriesMain, seriesIndex, seriesPart, mode, callback, null, null, null);
     }
 
-    private static void askNext(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex, int mode, NextCallback callback, List<String> liked, List<String> avoided, List<String> stars) {
+    private static void askNext(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex, String seriesPart, int mode, NextCallback callback, List<String> liked, List<String> avoided, List<String> stars) {
         if (name == null || name.isEmpty()) {
             replyNext(callback, null);
             return;
@@ -759,7 +786,7 @@ public class AiJudge {
                 // 没有就让它在本轮回答里先认剧（profile 字段），答完存下来给下一轮用。
                 // 全程只有一次模型调用，不为画像多烧一轮，也绝不拖住刷剧。
                 Profile profile = peekProfile(safe[0], kindWord, region);
-                next = requestNext(safe[0], safe[1], region, kindWord, safe[2], seriesMain, seriesIndex, mode, liked, avoided, stars, profile);
+                next = requestNext(safe[0], safe[1], region, kindWord, safe[2], seriesMain, seriesIndex, seriesPart, mode, liked, avoided, stars, profile);
             } catch (Throwable e) {
                 // 为什么不可用要留痕：以前只记一句「不可用」，模型换了地址、令牌过期、设备断网看起来一模一样，事后无从分辨
                 next = null;
@@ -794,7 +821,7 @@ public class AiJudge {
         }
     }
 
-    private static Next requestNext(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex, int mode, List<String> liked, List<String> avoided, List<String> stars, Profile profile) throws Exception {
+    private static Next requestNext(String name, String typeName, String region, String kindWord, String actor, String seriesMain, int seriesIndex, String seriesPart, int mode, List<String> liked, List<String> avoided, List<String> stars, Profile profile) throws Exception {
         boolean serial = mode == MODE_SERIAL;
         boolean movie = mode == MODE_MOVIE;
         boolean taste = mode == MODE_TASTE;
@@ -812,6 +839,9 @@ public class AiJudge {
                 q.append("片");
             }
             q.append("，挺喜欢，想接着一部部往下看。");
+            // 2027-01-02：分部剧走的是这条通用问法，题面里把主体和当前分部挑明，模型才不会去给分部找下一季
+            if (!TextUtils.isEmpty(seriesPart)) q.append("它的主体是《").append(seriesMain).append("》，当前只是其中的")
+                    .append(seriesPart).append("分部；分部不是主体，下一部要找同主体的其它分部。");
             if (!movie && !TextUtils.isEmpty(kindWord)) q.append("它是").append(kindWord).append("。");
             if (!TextUtils.isEmpty(actor)) q.append("我记得主演有").append(actor).append("。");
             if (!watched.isEmpty()) q.append("这些我都看过了，别再推荐：").append(watched).append("。");
@@ -845,7 +875,12 @@ public class AiJudge {
         sb.append("\n剧种（形态）：").append(TextUtils.isEmpty(kindWord) ? "未知" : kindWord);
         if (!TextUtils.isEmpty(kindWord)) sb.append("\n只给同一种形态、同一个地区的，跨形态跨地区的不要。");
         if (!TextUtils.isEmpty(actor)) sb.append("\n主演：").append(actor);
-        if (serial) sb.append("\n这是系列剧，系列名：").append(seriesMain).append("，刚看完第").append(seriesIndex).append("季");
+        if (serial) {
+            // 2027-01-02：把主体和分部拆开递给模型，别让它把「台湾篇」当成剧名主体
+            sb.append("\n这是系列剧，主体（系列名）：").append(seriesMain).append("，刚看完第").append(seriesIndex).append("季");
+            if (!TextUtils.isEmpty(seriesPart)) sb.append("\n当前分部/篇章：").append(seriesPart)
+                    .append("（这只是主体的一个并列分部，不是主体；下一部要找同主体的其它分部，不要找这个分部的下一季）");
+        }
         if (!watched.isEmpty()) sb.append("\n已看过（不要推荐）：").append(watched);
         // 观影口味（播放历史 + 收藏 + 关注演员攒出来的）：主问和兜底问都带上，
         // 只用于同类推荐排序，不许因此跨形态跨题材；每一项也过一遍脱敏闸
@@ -867,7 +902,7 @@ public class AiJudge {
         // 上一次模型写出的「已核实档案」放在所有线索之后、问题之前：这是定过性的，优先级高于站源标注和模型自己的印象
         if (profile != null && !profile.empty()) sb.append("\n").append(profile.brief());
         sb.append(serial
-                ? "\n问：这个系列最新到第几季？第" + seriesIndex + "季之后还有没有下一季（有没有完结）？有就把下一季的名称写法都列出来，已经完结就直说没有。站源可能收录了你不知道的版本，没把握的 has_next 给 null 别把话说死，我们本地还会再搜。"
+                ? "\n问：先认清主体是哪一个、当前分部是哪一个、刚看完的是第几季；再回答这个系列最新到第几季／一共有几个分部？第" + seriesIndex + "季（或当前分部）之后还有没有下一部（有没有完结）？有就把下一部／下一季的名称写法都列出来，已经完结就直说没有。别把「主体+额外实词」的其它剧当成本系列的续作，也别跳季。站源可能收录了你不知道的版本，没把握的 has_next 给 null 别把话说死，我们本地还会再搜。"
                 : taste
                 ? "\n问：它已经没有下一季/下一部了。参照上面的口味" + (profile == null || profile.empty() ? "" : "和本剧档案") + "，接下来该看哪几部？优先同形态同地区、优先含指定主演或关注演员的作品，避开不碰的题材，给出剧名。"
                 : "\n问：" + (profile == null || profile.empty()
@@ -934,10 +969,18 @@ public class AiJudge {
             // 「有没有下一季」是后面要不要接着搜的判断依据，模型没写就当没说（null），不当「没有」
             Boolean hasNext = json.has("has_next") && !json.isNull("has_next") ? json.optBoolean("has_next") : null;
             String reason = cleanText(json.optString("reason", ""), 60);
+            // 2027-01-02 结构化结论：模型先分清主谓宾——主体（系列名）、当前分部、当前季号。
+            // 本地正则抠错主体时会照这个改，没配大模型/模型没给就是空串和 -1，走本地兜底。
+            String subject = cleanText(json.optString("subject", ""), 24).trim();
+            if (AiGuard.blocked(subject)) subject = "";
+            String part = cleanText(json.optString("part", ""), 12).trim();
+            if (AiGuard.blocked(part) || "无".equals(part) || "未知".equals(part) || "没有".equals(part)) part = "";
+            int season = json.optInt("season", -1);
+            if (season <= 0 || season > 100) season = -1;
             // 配了大模型的客户端把模型给出的题材词攒进共享文档，没配大模型的客户端启动时拉走就能用
             BingeWords.learn("题材词", tags);
-            DebugLog.d("AiJudge", "下一部推荐 " + titles + " 题材词 " + tags + " 还有下一部=" + hasNext + " 依据=" + reason);
-            return new Next(titles, tags, hasNext, notes, reason);
+            DebugLog.d("AiJudge", "下一部推荐 " + titles + " 题材词 " + tags + " 还有下一部=" + hasNext + " 主体=" + subject + " 分部=" + part + " 季号=" + season + " 依据=" + reason);
+            return new Next(titles, tags, hasNext, notes, reason, subject, part, season);
         } catch (Exception e) {
             return null; // 模型说了听不懂的话，就当没问
         }
@@ -1002,13 +1045,14 @@ public class AiJudge {
                         JSONObject json = new JSONObject(new String(data, 0, Math.max(read, 0), StandardCharsets.UTF_8));
                         for (java.util.Iterator<String> it = json.keys(); it.hasNext(); ) {
                             String key = it.next();
-                            // v7· 是当前「先判续集、没有才同类」问法（单部+刷剧）；v4·serial·/v4·taste· 是没改的两路，保留；
-                            // 其余旧答案（v6 直接同类 / v5·movie· / v4· 开头的旧刷剧）读进来也命中不了，丢掉让它清出缓存
-                            if (key.startsWith("v7·")) {
-                                // 当前问法，收下
-                            } else if (key.startsWith("v4·serial·") || key.startsWith("v4·taste·")) {
-                                // 没改的两路，收下
-                            } else continue;
+                            // v8· 是当前「先判续集、没有才同类」问法（单部+刷剧，带主体/分部/季号）；
+                            // v5·serial· 是带结构化结论的系列问法，v4·taste· 是没改的口味兜底那一路；
+                            // 其余旧答案（v7· / v6 / v5·movie· / v4·serial· / v4· 开头旧刷剧）不带结构化结论，丢掉让它清出缓存
+                            if (key.startsWith("v8·") || key.startsWith("v5·serial·")) {
+                                // 当前问法，收下（v8·/v5·serial· 是 2027-01-02 加了主体/分部/季号的问法）
+                            } else if (key.startsWith("v4·taste·")) {
+                                // 没改的口味兜底那一路，收下
+                            } else continue; // v4·serial· 旧系列答案不带结构化结论，丢掉让它清出缓存
                             JSONObject item = json.optJSONObject(key);
                             if (item == null) continue;
                             List<String> titles = new ArrayList<>();
@@ -1032,7 +1076,11 @@ public class AiJudge {
                             String reason = item.optString("reason", "");
                             if (AiGuard.blocked(reason)) reason = "";
                             Boolean hasNext = item.has("has_next") && !item.isNull("has_next") ? item.optBoolean("has_next") : null;
-                            NEXT.put(key, new Next(titles, tags, hasNext, notes, reason)); // 空的也放进去＝「问过没结果」
+                            String subject = cleanText(item.optString("subject", ""), 24).trim();
+                            String part = cleanText(item.optString("part", ""), 12).trim();
+                            int season = item.optInt("season", -1);
+                            if (season <= 0 || season > 100) season = -1;
+                            NEXT.put(key, new Next(titles, tags, hasNext, notes, reason, subject, part, season)); // 空的也放进去＝「问过没结果」
                         }
                     }
                 }
@@ -1051,6 +1099,9 @@ public class AiJudge {
                 item.put("tags", new JSONArray(entry.getValue().tags));
                 item.put("notes", new JSONArray(entry.getValue().notes));
                 item.put("reason", entry.getValue().reason);
+                if (!entry.getValue().subject.isEmpty()) item.put("subject", entry.getValue().subject);
+                if (!entry.getValue().part.isEmpty()) item.put("part", entry.getValue().part);
+                if (entry.getValue().season > 0) item.put("season", entry.getValue().season);
                 if (entry.getValue().hasNext != null) item.put("has_next", entry.getValue().hasNext.booleanValue());
                 json.put(entry.getKey(), item);
             }
